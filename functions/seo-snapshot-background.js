@@ -231,7 +231,10 @@ async function run(deps = {}) {
   // Hub slugs for the nightly warmer: every county with a branch, same slug rule as hub.js countySlugOf().
   const slugOf = c => String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const countySlugs = new Set();
-  for (const r of sod.rows) if (r.CNTYNAMB && r.STALPBR) countySlugs.add(`banks-in-${slugOf(r.CNTYNAMB)}-county-${String(r.STALPBR).toLowerCase()}`);
+  // Only states, DC and PR have hubs; SOD also has MH/MP/FM/PW/GU/VI/AS branches, which 404 by design
+  // (bank pages already refuse to link them), so keep them off the warm list.
+  const hubStates = deps.hubStates || require('./sitemap.js').ABBR;
+  for (const r of sod.rows) if (r.CNTYNAMB && r.STALPBR && hubStates[String(r.STALPBR).toUpperCase()]) countySlugs.add(`banks-in-${slugOf(r.CNTYNAMB)}-county-${String(r.STALPBR).toLowerCase()}`);
   const hubSlugs = [...countySlugs].sort();
   try { await store.setJSON('hub-slugs', { builtAt: Date.now(), counties: hubSlugs }); } catch (e) { log(`[seo-snapshot] hub-slugs write failed: ${e.message}`); }
 
