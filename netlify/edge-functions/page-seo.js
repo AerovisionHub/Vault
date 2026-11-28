@@ -91,6 +91,15 @@ export default async (request, context) => {
   // The fix that matters most: stop declaring the homepage as this page's
   // canonical, which was telling Google to drop every one of these routes.
   html = html.replace(/(<link rel="canonical" href=")[^"]*(")/, `$1${u}$2`);
+  // Link previews: LinkedIn/Slack/iMessage don't run JS, so the per-page
+  // image set by PAGE_META in index.html never reached them; every section
+  // page shared the homepage card. Swap it server-side (2026-11-29).
+  const OG_IMG = { '/industry': 'og-industry.png', '/lenders': 'og-lenders.png', '/charters': 'og-charters.png', '/about': 'og-about.png' };
+  if (OG_IMG[key]) {
+    const img = `https://vaultbot.ai/${OG_IMG[key]}?v=5`;
+    html = html.replace(/(<meta property="og:image" content=")[^"]*(")/, `$1${img}$2`);
+    html = html.replace(/(<meta name="twitter:image" content=")[^"]*(")/, `$1${img}$2`);
+  }
 
   const block = `
 <div id="seo-prerender">
