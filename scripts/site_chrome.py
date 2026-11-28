@@ -32,10 +32,10 @@ def page(title, desc, canonical, body, extra_head='', jsonld=None):
 <meta property="og:description" content="{esc(desc)}">
 <meta property="og:url" content="{esc(canonical)}">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://vaultbot.ai/og-image.png?v=4">
+<meta property="og:image" content="https://vaultbot.ai/og-image.png?v=5">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f1240">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg?v=5" type="image/svg+xml">
 <link rel="stylesheet" href="/vault-ds.css">
 {ld}{extra_head}</head>
 <body>

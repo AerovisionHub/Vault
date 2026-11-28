@@ -302,7 +302,7 @@ export default async function handler(request: Request) {
     },
   );
   } catch (_e) {
-    return Response.redirect("https://vaultbot.ai/og-image.png?v=4", 302);
+    return Response.redirect("https://vaultbot.ai/og-image.png?v=5", 302);
   }
 }
 

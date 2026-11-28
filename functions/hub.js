@@ -131,7 +131,7 @@ function shell({ title, desc, canonical, body, jsonld }) {
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f1240">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg?v=5" type="image/svg+xml">
 <link rel="stylesheet" href="/vault-ds.css">
 <script type="application/ld+json">${JSON.stringify(jsonld)}</script>
 ${GA_SNIPPET}</head>
