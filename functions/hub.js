@@ -102,6 +102,20 @@ function heroize(body) {
   return `<section class="vds-hero"><div class="vds-wrap">${top}</div></section>\n<section class="vds-section vds-paper"><div class="vds-wrap">${rest}</div></section>`;
 }
 
+// Google Analytics 4 (2026-11-29): hub pages never carried the tag, so ~3,100 pages
+// of traffic were unmeasured. Same snippet as index.html. Applied in shell() for new
+// builds AND by withGA() on every output path, so pages already in the 7-day cache
+// get it without a cache flush (a mass flush would send crawlers to rebuild
+// thousands of hubs at once against a throttling FDIC, bug #44).
+const GA_SNIPPET = `<!-- Google Analytics 4 -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-GE8WSX77C1"></script>
+<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-GE8WSX77C1');</script>
+`;
+function withGA(html) {
+  if (!html || html.includes('G-GE8WSX77C1') || !html.includes('</head>')) return html;
+  return html.replace('</head>', `${GA_SNIPPET}</head>`);
+}
+
 function shell({ title, desc, canonical, body, jsonld }) {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -120,7 +134,7 @@ function shell({ title, desc, canonical, body, jsonld }) {
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/vault-ds.css">
 <script type="application/ld+json">${JSON.stringify(jsonld)}</script>
-</head>
+${GA_SNIPPET}</head>
 <body>
 ${HEADER}
 <main>${heroize(body)}</main>
@@ -575,7 +589,7 @@ exports.handler = async (event) => {
     try {
       const c = await store.get(cacheKey, { type: 'json' });
       if (c && c._at && Date.now() - c._at < ttlMs) {
-        return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, body: reskin(c.html) };
+        return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, body: withGA(reskin(c.html)) };
       }
     } catch { /* fall through to live build */ }
   }
@@ -622,7 +636,7 @@ exports.handler = async (event) => {
         const l = await store.get(`hub2-lkg-${slug}`, { type: 'json' });
         if (l?.html) {
           console.log(`[hub] lkg-fallback ${slug}`);
-          return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }, body: l.html };
+          return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }, body: withGA(reskin(l.html)) };
         }
       } catch { /* fall through */ }
     }
@@ -650,5 +664,5 @@ exports.handler = async (event) => {
     store.setJSON(cacheKey, { html, _at: Date.now() }).catch(() => {});
     store.setJSON(`hub2-lkg-${slug}`, { html, _at: Date.now() }).catch(() => {}); // no TTL: fallback when upstream fails
   }
-  return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, body: html };
+  return { statusCode: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, body: withGA(html) };
 };

@@ -129,11 +129,12 @@ async function checkPages(f, urls, rnd) {
     ...pick(HUB_COUNTIES, 5, rnd).map(s => ['county_hub', `${BASE}/banks-in-${s}`, { region: 'main', minWords: 200, selfCanonical: true }]),
     ...pick(HUB_STATES, 3, rnd).map(s => ['state_hub', `${BASE}/banks-in-${s}`, { region: 'main', minWords: 200, selfCanonical: true }]),
     ...CORE_PAGES.map(p => ['core', `${BASE}${p === '/' ? '' : p}`, { region: 'prerender', minWords: 50, selfCanonical: false }]),
+    ...['/mcp', '/terms', '/counties'].map(p => ['static', `${BASE}${p}`, { region: 'main', minWords: 100, selfCanonical: false }]),
   ];
   const results = [];
   for (const [k, u, rules] of jobs) { results.push(await probe(f, k, u, rules)); await sleep(1000); }
   const out = [];
-  for (const kind of ['bank', 'cu', 'county_hub', 'state_hub', 'core']) {
+  for (const kind of ['bank', 'cu', 'county_hub', 'state_hub', 'core', 'static']) {
     const rs = results.filter(r => r.kind === kind); const bad = rs.filter(r => r.problems.length);
     out.push({ name: `pages_${kind}`, level: bad.length ? 'fail' : 'ok', detail: bad.length ? bad.slice(0, 4).map(r => `${r.url}: ${r.problems.join('; ')}`).join(' | ') : `${rs.length} sampled, all healthy` });
   }
@@ -147,10 +148,10 @@ function checkAnalytics(results) {
   const spa = results.filter(r => r.kind === 'core' || r.kind === 'bank' || r.kind === 'cu');
   const missing = spa.filter(r => !r.ga);
   out.push({ name: 'ga_tag_spa_pages', level: missing.length ? 'fail' : 'ok', detail: missing.length ? `GA tag missing on ${missing.slice(0, 4).map(r => r.url).join(', ')}` : `${GA_ID} present on all ${spa.length} sampled app pages` });
-  const hubs = results.filter(r => r.kind === 'county_hub' || r.kind === 'state_hub');
-  const hubMissing = hubs.filter(r => !r.ga);
-  // Known gap (2026-11-26): hub pages never carried the tag. Recorded as a warning until Lee decides.
-  out.push({ name: 'ga_tag_hub_pages', level: hubMissing.length ? 'warn' : 'ok', detail: hubMissing.length ? `GA tag absent on ${hubMissing.length}/${hubs.length} sampled hub pages (traffic to ~3,100 hubs is unmeasured)` : 'present on hub pages' });
+  // Hub and static pages carry the tag since 2026-11-29 (they never did before); a missing tag is now a regression.
+  const rest = results.filter(r => r.kind === 'county_hub' || r.kind === 'state_hub' || r.kind === 'static');
+  const restMissing = rest.filter(r => !r.ga);
+  out.push({ name: 'ga_tag_hub_static_pages', level: restMissing.length ? 'fail' : 'ok', detail: restMissing.length ? `GA tag missing on ${restMissing.slice(0, 4).map(r => r.url).join(', ')} (${restMissing.length}/${rest.length} sampled)` : `present on all ${rest.length} sampled hub and static pages` });
   return out;
 }
 
