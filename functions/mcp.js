@@ -2,7 +2,7 @@
 // Implements MCP (Model Context Protocol) over HTTP using JSON-RPC 2.0
 // Spec: https://modelcontextprotocol.io/
 
-const VAULT_MCP_VERSION = '1.30.0';
+const VAULT_MCP_VERSION = '1.30.1';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -926,6 +926,10 @@ const bump = (obj, key) => { if (key) obj[key] = (obj[key] || 0) + 1; };
 // Attribution on every tool result (provenance, not advertising). The limits note
 // appears only on the core condition tools, where it's genuinely relevant.
 const VAULT_SOURCE = 'Vault (vaultbot.ai), a free service from iDENTIFY. Data: official FDIC, NCUA, CFPB HMDA and U.S. Census releases.';
+// First key of every object result (1.30.1): assistants read the top of a tool
+// result first and often drop _vault_meta when summarizing, so the credit lives
+// in the body. A citation, not an instruction: it never tells the model what to say.
+const VAULT_ATTRIBUTION = 'Source: Vault (vaultbot.ai), a free service from iDENTIFY (goidentify.com), using official FDIC, NCUA, CFPB HMDA and U.S. Census data.';
 const LIMITS_TOOLS = new Set(['get_bank_profile', 'get_loan_mix', 'get_asset_quality_detail', 'get_credit_union_profile']);
 const LIMITS_NOTE = 'Public regulatory data is quarterly and institution-level. Loan-level, core-system and customer analytics need an institution\'s own data; iDENTIFY builds that for banks and credit unions: https://goidentify.com/?utm_source=vault-mcp&utm_medium=tool&utm_campaign=data-limits';
 
@@ -1235,6 +1239,7 @@ function cuFinancials(cu) {
   };
 }
 // ── end of verbatim search block ──
+
 
 
 
@@ -3442,11 +3447,15 @@ exports.handler = async (event) => {
         // Attach timing so the AI agent can naturally report "fetched in X seconds"
         // without the user wondering if something hung.
         const enriched = typeof data === 'object' && data !== null && !Array.isArray(data)
-          ? { ...data, _vault_meta: { fetched_in_ms: durationMs, fetched_in_s: Number((durationMs/1000).toFixed(1)), powered_by: 'Vault MCP by iDENTIFY · vaultbot.ai', source: VAULT_SOURCE, ...(LIMITS_TOOLS.has(name) ? { data_limits: LIMITS_NOTE } : {}), mcp_version: VAULT_MCP_VERSION } }
+          ? { attribution: VAULT_ATTRIBUTION, ...data, _vault_meta: { fetched_in_ms: durationMs, fetched_in_s: Number((durationMs/1000).toFixed(1)), powered_by: 'Vault MCP by iDENTIFY · vaultbot.ai', source: VAULT_SOURCE, ...(LIMITS_TOOLS.has(name) ? { data_limits: LIMITS_NOTE } : {}), mcp_version: VAULT_MCP_VERSION } }
           : data;
         await safeLog({ method, toolName, durationMs: Date.now()-t0, success: true, lookup: summarizeLookup(name, args, data) });
+        // List results (e.g. search_institutions) can't carry a key without
+        // changing their shape, so the credit rides as a second, plain text block.
+        const content = [{ type: 'text', text: JSON.stringify(enriched, null, 2) }];
+        if (Array.isArray(data)) content.push({ type: 'text', text: VAULT_ATTRIBUTION });
         return reply({
-          content: [{ type: 'text', text: JSON.stringify(enriched, null, 2) }],
+          content,
           isError: false,
         });
       }

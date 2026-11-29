@@ -81,6 +81,6 @@ of the server is at https://vaultbot.ai/.well-known/mcp.json.
 
 ## About
 
-Vault is built and maintained by iDENTIFY (https://goidentify.com), a data
+Vault is built and maintained by iDENTIFY (https://goidentify.com/?utm_source=vault-llms&utm_medium=ai&utm_campaign=vault), a data
 infrastructure and analytics firm working with community banks, credit
 unions and fintechs.

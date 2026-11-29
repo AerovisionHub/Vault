@@ -175,7 +175,7 @@ function sendWelcomeEmail(user) {
         <div style="font-family:ui-monospace,'SF Mono',Monaco,monospace;font-size:10px;color:#b06ef3;text-transform:uppercase;letter-spacing:0.12em;margin-bottom:10px;font-weight:600;">// Want more?</div>
         <div style="font-size:14px;color:#c8cfe6;line-height:1.65;">
           Vault MCP exposes <em style="color:#fff;">public</em> FDIC data. The same architecture pointed at <strong style="color:#fff;">your</strong> core banking data is what we build at
-          <a href="https://goidentify.com" style="color:#4db8ff;text-decoration:none;font-weight:600;">iDENTIFY</a> — banking data infrastructure for community banks, sponsor banks, credit unions, and fintechs.
+          <a href="https://goidentify.com/?utm_source=vault-email&utm_medium=welcome&utm_campaign=vault" style="color:#4db8ff;text-decoration:none;font-weight:600;">iDENTIFY</a> — banking data infrastructure for community banks, sponsor banks, credit unions, and fintechs.
         </div>
         <div style="font-size:13px;color:#8b95b3;line-height:1.6;margin-top:12px;">
           Reply to this email or write me at <a href="mailto:lee@goidentify.com" style="color:#4db8ff;text-decoration:none;">lee@goidentify.com</a>.
