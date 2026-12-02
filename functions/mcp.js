@@ -2,7 +2,7 @@
 // Implements MCP (Model Context Protocol) over HTTP using JSON-RPC 2.0
 // Spec: https://modelcontextprotocol.io/
 
-const VAULT_MCP_VERSION = '1.31.0';
+const VAULT_MCP_VERSION = '1.31.1';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -3403,7 +3403,11 @@ function suggestNext(tool, args, data) {
   const a = args || {};
   let n = nameFromData(data);
   if (tool === 'search_institutions' && Array.isArray(data) && data[0]) n = data[0].name || data[0].NAME || null;
-  const it = n ? String(n).replace(/\s+/g, ' ').trim() : 'this institution';
+  // NCUA names arrive in all caps; title-case them so suggestions read naturally.
+  const tidy = x => { const t = String(x).replace(/\s+/g, ' ').trim(); if (t !== t.toUpperCase()) return t;
+    const keep = new Set(['FCU', 'CU', 'N.A.', 'NA', 'USA', 'US', 'FSB', 'SSB']); const small = new Set(['OF', 'AND', 'THE', 'FOR', 'IN']);
+    return t.split(' ').map((w, i) => keep.has(w) ? w : (i > 0 && small.has(w)) ? w.toLowerCase() : w.charAt(0) + w.slice(1).toLowerCase()).join(' '); };
+  const it = n ? tidy(n) : 'this institution';
   const dst = data && typeof data === 'object' && !Array.isArray(data) ? (data.state || data.STALP || (data.institution && (data.institution.state || data.institution.STALP))) : null;
   const st = a.state ? String(a.state).toUpperCase() : (dst ? String(dst).toUpperCase() : null);
   const place = a.county ? `${a.county}${st ? ', ' + st : ''}` : null;
