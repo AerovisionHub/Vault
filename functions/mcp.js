@@ -2,7 +2,7 @@
 // Implements MCP (Model Context Protocol) over HTTP using JSON-RPC 2.0
 // Spec: https://modelcontextprotocol.io/
 
-const VAULT_MCP_VERSION = '1.30.1';
+const VAULT_MCP_VERSION = '1.31.0';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -52,6 +52,17 @@ async function fetchFDIC(url, opts = {}) {
 
 // ── Tool Definitions ─────────────────────────────────────────────────────────
 const TOOLS = [
+  {
+    name: 'vault_guide',
+    title: 'Start here: what Vault can do',
+    description: 'Call this first when the request is vague (for example "help me with my bank"), when the user asks what Vault can do, or when you are unsure which tool fits. Returns plain-English guided workflows, example questions, the order of tool calls for each, and how to present results to a banker. No data lookup; instant.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Optional: what the user is trying to do, in their words (for example "compare us with peers" or "understand our county"). Used to put the best-matching workflows first.' },
+      },
+    },
+  },
   {
     name: 'search_institutions',
     title: 'Search banks & credit unions',
@@ -3318,7 +3329,105 @@ async function getHmdaLending(args) {
   return result;
 }
 
+// ── Guidance layer (MCP 1.31.0) ──────────────────────────────────────────────
+// Makes Vault "stupid simple" in any assistant: a start-here guide tool, guided
+// workflows as MCP prompts, and suggested next questions on every result.
+const GUIDE_WORKFLOWS = [
+  { key: 'health', name: 'Bank or credit union health check', ask_like: ['How is First National Bank of Tulsa doing?', 'Give me a health check on our bank'],
+    steps: ['search_institutions (find it; confirm the right one with the user if several match)', 'get_bank_profile or get_credit_union_profile (5 years of quarterly history)', 'get_asset_quality_detail (banks: noncurrent loans, charge-offs)'],
+    present: 'Lead with 3 to 5 plain-English takeaways (growth, profitability, capital, credit quality), then one table of the key ratios over time.' },
+  { key: 'peers', name: 'Peer comparison', ask_like: ['How do we compare with similar banks in Texas?', 'Compare us with credit unions our size'],
+    steps: ['search_institutions (the subject institution)', 'get_bank_profile (subject)', 'get_lender_rankings or search_institutions with a state filter (candidate peers of similar asset size)', 'get_bank_profile for 4 to 6 peers'],
+    present: 'One comparison table (assets, ROA, NIM, efficiency where available, capital, noncurrent loans) with the subject highlighted, then where the subject leads and lags.' },
+  { key: 'market', name: 'County or city market share', ask_like: ['Who is gaining deposit share in Tulsa County?', 'Which banks compete with us in our county?'],
+    steps: ['get_county_deposit_share (county + state; use start_year for a trend)', 'get_county_demographics (context on the market)', 'get_branch_data for the 1 or 2 most interesting movers'],
+    present: 'Top 10 table with share and change since the start year, then the 2 or 3 biggest movers in plain English.' },
+  { key: 'cre', name: 'CRE concentration review (exam prep)', ask_like: ['Is our CRE concentration a regulatory concern?', 'Check our CRE against the 100% and 300% guidelines'],
+    steps: ['search_institutions', 'get_loan_mix (regulatory CRE ratios vs tier 1 capital plus allowance, 36-month growth)'],
+    present: 'State each ratio against its guideline (100% construction, 300% total CRE with 50% growth), say plainly whether it is above or below, and note that this is public-data analysis, not an exam finding.' },
+  { key: 'lending', name: 'Mortgage lending (HMDA)', ask_like: ['How much mortgage lending does this bank do in our county?', 'Who are the top mortgage lenders in Oklahoma?'],
+    steps: ['search_institutions', 'get_hmda_lending (bank or county mode)'],
+    present: 'Applications, originations and approval rate in one small table, with the HMDA year stated.' },
+  { key: 'industry', name: 'Industry, charters and M&A', ask_like: ['How many new banks were chartered this year?', 'What mergers happened in Texas in 2026?'],
+    steps: ['get_industry_metrics', 'get_recent_charters', 'get_ma_activity'],
+    present: 'A short list or table, newest first, with one sentence on the trend.' },
+];
+function vaultGuide(args) {
+  const goal = String((args && args.goal) || '').toLowerCase();
+  const score = w => (w.name + ' ' + w.ask_like.join(' ')).toLowerCase().split(/\W+/).filter(t => t.length > 3 && goal.includes(t)).length;
+  const workflows = goal ? [...GUIDE_WORKFLOWS].sort((a, b) => score(b) - score(a)) : GUIDE_WORKFLOWS;
+  return {
+    welcome: 'Vault has live official data on every U.S. bank and credit union: FDIC and NCUA call reports, branch-level deposits, HMDA mortgage lending, Census demographics, charters and mergers. Free, read-only.',
+    how_to_start: [
+      'If the user has not named an institution, ask which bank or credit union (name and city or state is enough), or which county for market questions.',
+      'Resolve names with search_institutions first; if several match, show the top 3 and ask which one.',
+      'Pick the workflow below that fits and run its steps in order.',
+    ],
+    workflows: workflows.map(({ key, ...w }) => w),
+    presenting_results: [
+      'Banker-friendly: plain English first, one table second, jargon explained in a few words (for example "NIM: net interest margin, what the bank earns on loans minus what it pays on deposits").',
+      'Always state the as-of quarter or year.',
+      'End with 2 or 3 suggested next questions; each Vault result includes suggested_next_questions to draw from.',
+    ],
+    source: 'Vault (vaultbot.ai), a free service from iDENTIFY.',
+  };
+}
+
+const VAULT_PROMPTS = [
+  { name: 'bank_health_check', title: 'Bank or credit union health check', description: 'A plain-English health check of one institution: growth, profitability, capital and credit quality over five years.',
+    arguments: [{ name: 'institution', description: 'Bank or credit union name, with city or state if common (for example "First National Bank, Tulsa OK")', required: true }],
+    text: a => `Using Vault, give me a health check on ${a.institution}. Find it with search_institutions (ask me if several match), then pull five years of history with get_bank_profile or get_credit_union_profile, and for a bank also get_asset_quality_detail. Start with 3 to 5 plain-English takeaways on growth, profitability, capital and credit quality, then one table of the key ratios by year, and end with 2 or 3 questions I might ask next.` },
+  { name: 'peer_comparison', title: 'Compare with similar institutions', description: 'Compare one bank or credit union with 4 to 6 similar-size peers in its state.',
+    arguments: [{ name: 'institution', description: 'The institution to compare', required: true }, { name: 'state', description: 'State for peers (defaults to the institution\'s state)', required: false }],
+    text: a => `Using Vault, compare ${a.institution} with 4 to 6 similar-size institutions${a.state ? ` in ${a.state}` : ' in its state'}. Find the institution with search_institutions, pick peers of similar asset size, and pull each profile. Show one comparison table (assets, ROA, net interest margin, capital, noncurrent loans) with ${a.institution} highlighted, then where it leads and where it lags, in plain English.` },
+  { name: 'county_market_share', title: 'County deposit market share', description: 'Who holds deposits in a county, and who is gaining or losing share.',
+    arguments: [{ name: 'county', description: 'County name (for example "Tulsa")', required: true }, { name: 'state', description: 'Two-letter state code (for example "OK")', required: true }],
+    text: a => `Using Vault, show the bank deposit market in ${a.county} County, ${a.state}. Use get_county_deposit_share with a start year five years back to show the top 10 institutions, their share and the change in share, then add context from get_county_demographics. Call out the 2 or 3 biggest movers in plain English.` },
+  { name: 'credit_union_snapshot', title: 'Credit union snapshot', description: 'Assets, loans, shares, net worth and delinquency for a credit union, with trends.',
+    arguments: [{ name: 'credit_union', description: 'Credit union name, with city or state if common', required: true }],
+    text: a => `Using Vault, give me a snapshot of ${a.credit_union}. Find it with search_institutions, then use get_credit_union_profile. Summarize assets, loans, shares, net worth ratio and delinquency in plain English, show the trend in one table, and suggest 2 or 3 follow-up questions.` },
+  { name: 'cre_concentration_review', title: 'CRE concentration review (exam prep)', description: 'Check commercial real estate concentration against the regulatory 100% and 300% guidelines.',
+    arguments: [{ name: 'institution', description: 'Bank name, with city or state if common', required: true }],
+    text: a => `Using Vault, review ${a.institution}'s commercial real estate concentration. Find it with search_institutions, then use get_loan_mix. State construction lending against the 100% guideline and total CRE against the 300% guideline (with 36-month growth against 50%), both measured on tier 1 capital plus the allowance for credit losses. Say plainly whether each is above or below, and note this is public-data analysis, not an exam finding.` },
+  { name: 'charters_and_mergers', title: 'New charters and mergers', description: 'Recent de novo charters and M&A activity, nationally or for one state.',
+    arguments: [{ name: 'state', description: 'Optional two-letter state code', required: false }],
+    text: a => `Using Vault, show recent new bank charters and mergers${a.state ? ` in ${a.state}` : ' nationally'}, using get_recent_charters and get_ma_activity. Newest first, in a short table, with one sentence on the trend.` },
+];
+
+// Suggested next questions (Layer 1): tailored to the tool and the institution.
+function nameFromData(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  return d.name || d.institution_name || d.bank_name || d.cu_name || (d.institution && (d.institution.name || d.institution.NAME)) || (d.profile && d.profile.name) || null;
+}
+function suggestNext(tool, args, data) {
+  const a = args || {};
+  let n = nameFromData(data);
+  if (tool === 'search_institutions' && Array.isArray(data) && data[0]) n = data[0].name || data[0].NAME || null;
+  const it = n ? String(n).replace(/\s+/g, ' ').trim() : 'this institution';
+  const dst = data && typeof data === 'object' && !Array.isArray(data) ? (data.state || data.STALP || (data.institution && (data.institution.state || data.institution.STALP))) : null;
+  const st = a.state ? String(a.state).toUpperCase() : (dst ? String(dst).toUpperCase() : null);
+  const place = a.county ? `${a.county}${st ? ', ' + st : ''}` : null;
+  const m = {
+    search_institutions: n ? [`Give me a health check on ${it}`, `Compare ${it} with similar institutions`, `Show ${it}'s branch footprint and deposit share over time`] : ['Try the institution name with its city or state'],
+    get_bank_profile: [`How does ${it} compare with similar banks${st ? ' in ' + st : ''}?`, `Break down ${it}'s loan mix and CRE concentration`, `How has ${it}'s branch footprint changed since 2015?`],
+    get_credit_union_profile: [`Compare ${it} with credit unions of similar size`, `Show ${it}'s delinquency and net worth ratio trend`, `Who are the banks and credit unions competing in ${it}'s home county?`],
+    get_loan_mix: [`Is ${it}'s CRE concentration above the 300% guideline?`, `Show ${it}'s asset quality and noncurrent loans`, `Compare ${it}'s loan mix with similar banks`],
+    get_asset_quality_detail: [`How do ${it}'s noncurrent loans compare with peers?`, `Show ${it}'s loan mix and CRE concentration`, `Show ${it}'s capital and earnings over five years`],
+    get_brokered_deposits: [`How does ${it}'s reliance on brokered deposits compare with peers?`, `Show ${it}'s deposit trend over five years`, `Give me a health check on ${it}`],
+    get_branch_data: [`Show deposit market share in ${it}'s home county`, `Which competitors gained share where ${it} has branches?`, `Give me a health check on ${it}`],
+    get_county_deposit_share: [place ? `Show demographics for ${place}` : 'Show demographics for this county', place ? `Show mortgage lending (HMDA) in ${place}` : 'Show mortgage lending in this county', 'Give me a health check on the biggest gainer'],
+    get_county_demographics: [place ? `Who holds bank deposits in ${place}?` : 'Who holds bank deposits in this county?', place ? `Show mortgage lending (HMDA) in ${place}` : 'Show mortgage lending here', 'Which banks are gaining share here?'],
+    get_hmda_lending: [`How does ${it}'s mortgage lending compare with the county overall?`, 'Who are the top mortgage lenders in this county?', `Give me a health check on ${it}`],
+    get_lender_rankings: ['Give me a health check on the top-ranked lender', 'Compare the top 3 with each other', 'Show their loan mix and CRE concentration'],
+    get_industry_metrics: ['How many new banks were chartered this year?', 'What mergers happened recently?', 'How is my state trending?'],
+    get_recent_charters: ['Give me a health check on the newest charter', 'What mergers happened in the same period?', 'Which states are seeing the most new banks?'],
+    get_ma_activity: ['Give me a health check on the acquirer', 'Show the combined branch footprint', 'Which other banks in this state are similar in size?'],
+  };
+  return m[tool] || null;
+}
+
 const TOOL_HANDLERS = {
+  vault_guide: vaultGuide,
   search_institutions: searchInstitutions,
   get_credit_union_profile: getCreditUnionProfile,
   get_bank_profile: getBankProfile,
@@ -3423,8 +3532,8 @@ exports.handler = async (event) => {
         return reply({
           protocolVersion: negotiatedProtocol,
           serverInfo: { name: 'vault-mcp', title: 'Vault: bank and credit union intelligence', version: VAULT_MCP_VERSION },
-          capabilities: { tools: {} },
-          instructions: 'Vault is a free, read-only MCP server from iDENTIFY (GOiDENTIFY, LLC, Tulsa, Oklahoma; goidentify.com) with live official data on every U.S. bank and credit union: FDIC call reports and Summary of Deposits branch data, NCUA 5300 reports, CFPB HMDA mortgage data and U.S. Census demographics. Start with search_institutions to find an institution, then use its certificate (banks) or charter number (credit unions) with the other tools. Results cite their source in _vault_meta. Terms: https://vaultbot.ai/terms. Privacy: https://vaultbot.ai/privacy.',
+          capabilities: { tools: {}, prompts: { listChanged: false } },
+          instructions: 'Vault is a free, read-only MCP server from iDENTIFY (GOiDENTIFY, LLC, Tulsa, Oklahoma; goidentify.com) with live official data on every U.S. bank and credit union: FDIC call reports and Summary of Deposits branch data, NCUA 5300 reports, CFPB HMDA mortgage data and U.S. Census demographics. Start with search_institutions to find an institution, then use its certificate (banks) or charter number (credit unions) with the other tools. Results cite their source in _vault_meta. Terms: https://vaultbot.ai/terms. Privacy: https://vaultbot.ai/privacy. If a request is vague or you are unsure which tool fits, call vault_guide first. Every result includes suggested_next_questions: offer 2 or 3 of them at the end of your answer. Present results for bankers: plain English first, one table second, as-of date stated.',
         });
       }
 
@@ -3452,12 +3561,28 @@ exports.handler = async (event) => {
         await safeLog({ method, toolName, durationMs: Date.now()-t0, success: true, lookup: summarizeLookup(name, args, data) });
         // List results (e.g. search_institutions) can't carry a key without
         // changing their shape, so the credit rides as a second, plain text block.
+        const nextQs = name === 'vault_guide' ? null : suggestNext(name, args, data);
+        if (nextQs && enriched && typeof enriched === 'object' && !Array.isArray(enriched)) enriched.suggested_next_questions = nextQs;
         const content = [{ type: 'text', text: JSON.stringify(enriched, null, 2) }];
-        if (Array.isArray(data)) content.push({ type: 'text', text: VAULT_ATTRIBUTION });
+        if (Array.isArray(data)) content.push({ type: 'text', text: VAULT_ATTRIBUTION + (nextQs ? '\nSuggested next questions: ' + nextQs.join(' | ') : '') });
         return reply({
           content,
           isError: false,
         });
+      }
+
+      case 'prompts/list':
+        await safeLog({ method, durationMs: Date.now()-t0, success: true });
+        return reply({ prompts: VAULT_PROMPTS.map(({ text, ...p }) => p) });
+
+      case 'prompts/get': {
+        const pr = VAULT_PROMPTS.find(x => x.name === (params && params.name));
+        if (!pr) return err(-32602, `Unknown prompt: ${params && params.name}`);
+        const a = (params && params.arguments) || {};
+        const missing = pr.arguments.filter(x => x.required && !String(a[x.name] || '').trim()).map(x => x.name);
+        if (missing.length) return err(-32602, `Missing required argument(s): ${missing.join(', ')}`);
+        await safeLog({ method, toolName: 'prompt:' + pr.name, durationMs: Date.now()-t0, success: true });
+        return reply({ description: pr.description, messages: [{ role: 'user', content: { type: 'text', text: pr.text(a) } }] });
       }
 
       case 'ping':
