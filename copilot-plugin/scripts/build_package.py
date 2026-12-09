@@ -92,6 +92,7 @@ def main():
     ap.add_argument("--env", default="prod")
     ap.add_argument("--schemas", help="folder holding teams/, copilot/declarative-agent/, copilot/plugin/ schema trees")
     ap.add_argument("--refresh-tools", action="store_true")
+    ap.add_argument("--no-skills", action="store_true", help="omit agent_skills (Teams org-catalog upload does not resolve skill folders as of 2026-12-09)")
     a = ap.parse_args()
     env = load_env(a.env)
 
@@ -109,6 +110,9 @@ def main():
     m = re.fullmatch(r"\$\[file\('([^']+)'\)\]", agent.get("instructions", ""))
     if m:
         agent["instructions"] = open(os.path.join(PKG, m.group(1)), encoding="utf-8").read().strip()
+    if a.no_skills:
+        agent.pop("agent_skills", None)
+        notes.append("agent_skills omitted (--no-skills)")
     files["manifest.json"] = json.dumps(manifest, indent=2)
     files["declarativeAgent.json"] = json.dumps(agent, indent=2)
     files["ai-plugin.json"] = json.dumps(plugin, indent=2)
@@ -147,11 +151,16 @@ def main():
     if len(plugin["name_for_human"]) > 20: fail("name_for_human over 20 chars")
     if len(plugin["description_for_human"]) > 100: fail("description_for_human over 100 chars")
     if len(plugin["description_for_model"]) > 2048: fail("description_for_model over 2048 chars")
+    for f in plugin["functions"]:
+        if len(f.get("description", "")) > 1024: fail(f"function {f['name']} description over 1024 chars")
     tools = json.loads(files[tool_file])["tools"]
     tool_names = [t["name"] for t in tools]
     rff = plugin["runtimes"][0]["run_for_functions"]
     if sorted(tool_names) != sorted(pinned) or sorted(rff) != sorted(pinned):
         fail(f"pinned mismatch: functions={sorted(pinned)} tools_file={sorted(tool_names)} run_for={sorted(rff)}")
+    for f in plugin["functions"]:
+        if not f.get("description"):
+            fail(f"function {f['name']} has no description (Teams upload rejects this)")
     for t in tools:
         for k in ("name", "description", "inputSchema"):
             if k not in t: fail(f"tool {t.get('name')} missing {k}")
@@ -181,8 +190,11 @@ def main():
 
     out_dir = os.path.join(PKG, "build")
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, f"vault-copilot-{a.env}-{manifest['version']}.zip")
+    out = os.path.join(out_dir, f"vault-copilot-{a.env}-{manifest['version']}{'-noskills' if a.no_skills else ''}.zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        dirs = sorted({"/".join(n.split("/")[:i]) + "/" for n in files for i in range(1, n.count("/") + 1)})
+        for d in dirs:  # explicit folder entries so skill folders resolve
+            z.writestr(zipfile.ZipInfo(d), "")
         for name, data in files.items():
             z.writestr(name, data)
         for icon in (manifest["icons"]["color"], manifest["icons"]["outline"]):
