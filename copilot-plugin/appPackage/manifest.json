@@ -1,0 +1,37 @@
+{
+    "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.31/MicrosoftTeams.schema.json",
+    "manifestVersion": "1.31",
+    "version": "1.0.0",
+    "id": "${{TEAMS_APP_ID}}",
+    "developer": {
+        "name": "GOiDENTIFY, LLC",
+        "websiteUrl": "https://vaultbot.ai",
+        "privacyUrl": "https://vaultbot.ai/privacy",
+        "termsOfUseUrl": "https://vaultbot.ai/terms",
+        "mpnId": "7203306"
+    },
+    "icons": {
+        "color": "color.png",
+        "outline": "outline.png"
+    },
+    "name": {
+        "short": "Vault${{APP_NAME_SUFFIX}}",
+        "full": "Vault: bank and credit union intelligence"
+    },
+    "description": {
+        "short": "Live FDIC and NCUA data on every U.S. bank and credit union.",
+        "full": "Vault gives community bankers, credit union teams, board members and examiners plain-English answers from official public data on every U.S. bank and credit union. Ask for a health check on an institution, compare it with similar-size peers, see who holds and who is gaining deposit share in a county, review commercial real estate concentration against the 100% and 300% regulatory guidelines, or track new charters and mergers. Data comes live from FDIC call reports and Summary of Deposits branch data, NCUA 5300 reports, CFPB HMDA mortgage data and U.S. Census demographics. Every answer states its as-of date and source. Vault is free and read-only, and asks for no customer or nonpublic data. Vault is a free service from iDENTIFY (GOiDENTIFY, LLC), Tulsa, Oklahoma. Analysis of public data only; not investment, legal or regulatory advice."
+    },
+    "accentColor": "#0F1240",
+    "supportsChannelFeatures": "tier1",
+    "composeExtensions": [],
+    "copilotAgents": {
+        "declarativeAgents": [
+            {
+                "id": "vaultAgent",
+                "file": "declarativeAgent.json"
+            }
+        ]
+    },
+    "validDomains": []
+}

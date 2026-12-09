@@ -1,0 +1,34 @@
+{
+    "$schema": "https://developer.microsoft.com/json-schemas/copilot/declarative-agent/v1.9/schema.json",
+    "version": "v1.9",
+    "name": "Vault${{APP_NAME_SUFFIX}}",
+    "description": "Plain-English answers from official FDIC, NCUA, HMDA and Census data on every U.S. bank and credit union: health checks, peer comparisons, county deposit share, CRE concentration, charters and mergers. Free and read-only, from iDENTIFY.",
+    "instructions": "$[file('instruction.txt')]",
+    "conversation_starters": [
+        { "title": "Health check", "text": "Give me a health check on my bank" },
+        { "title": "Compare with peers", "text": "How does my bank compare with similar banks?" },
+        { "title": "County market share", "text": "Who is gaining deposit share in my county?" },
+        { "title": "CRE concentration", "text": "Is our CRE concentration a regulatory concern?" },
+        { "title": "Credit union snapshot", "text": "Give me a snapshot of my credit union" },
+        { "title": "New charters", "text": "What new banks were chartered this year?" },
+        { "title": "Mergers", "text": "What bank mergers happened in my state this year?" },
+        { "title": "What can Vault do?", "text": "What can Vault help me with?" }
+    ],
+    "actions": [
+        { "id": "vaultMcp", "file": "ai-plugin.json" }
+    ],
+    "agent_skills": [
+        { "folder": "./skills/bank-health-check" },
+        { "folder": "./skills/peer-comparison" },
+        { "folder": "./skills/county-market-share" },
+        { "folder": "./skills/credit-union-snapshot" },
+        { "folder": "./skills/cre-concentration-review" },
+        { "folder": "./skills/charters-and-mergers" }
+    ],
+    "behavior_overrides": {
+        "special_instructions": { "discourage_model_knowledge": true }
+    },
+    "disclaimer": {
+        "text": "Vault analyzes public FDIC, NCUA, CFPB and Census data. It is not investment, legal or regulatory advice, and not an exam finding."
+    }
+}

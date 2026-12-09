@@ -1,0 +1,4 @@
+appPackage/build/
+env/.env.*.user
+.localConfigs
+node_modules/

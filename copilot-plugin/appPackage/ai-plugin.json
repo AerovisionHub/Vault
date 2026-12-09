@@ -1,0 +1,55 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/copilot/plugin/v2.4/schema.json",
+  "schema_version": "v2.4",
+  "name_for_human": "Vault",
+  "namespace": "vault",
+  "description_for_human": "Live FDIC, NCUA, HMDA and Census data on every U.S. bank and credit union.",
+  "description_for_model": "Vault is a read-only data service with official public data on every U.S. bank and credit union: FDIC call reports and Summary of Deposits branch data, NCUA 5300 reports, CFPB HMDA mortgage data, U.S. Census county demographics, new bank charters and mergers. Use Vault for every number or fact about a bank, credit union, county banking market or the banking industry. Always resolve an institution name with search_institutions first and use its cert (banks) or charter_number (credit unions) with the other functions. Banks use cert-based functions; credit unions use get_credit_union_profile. Call vault_guide when the request is vague. Dollar amounts are usually in thousands. Each result includes suggested_next_questions and a source note in _vault_meta.",
+  "contact_email": "lee@goidentify.com",
+  "legal_info_url": "https://vaultbot.ai/terms",
+  "privacy_policy_url": "https://vaultbot.ai/privacy",
+  "functions": [
+    { "name": "vault_guide" },
+    { "name": "search_institutions" },
+    { "name": "get_bank_profile" },
+    { "name": "get_credit_union_profile" },
+    { "name": "get_asset_quality_detail" },
+    { "name": "get_loan_mix" },
+    { "name": "get_brokered_deposits" },
+    { "name": "get_branch_data" },
+    { "name": "get_county_deposit_share" },
+    { "name": "get_county_demographics" },
+    { "name": "get_hmda_lending" },
+    { "name": "get_lender_rankings" },
+    { "name": "get_recent_charters" },
+    { "name": "get_ma_activity" },
+    { "name": "get_industry_metrics" }
+  ],
+  "runtimes": [
+    {
+      "type": "RemoteMCPServer",
+      "auth": { "type": "None" },
+      "spec": {
+        "url": "https://vaultbot.ai/api/mcp",
+        "mcp_tool_description": { "file": "mcp-tools.json" }
+      },
+      "run_for_functions": [
+        "vault_guide",
+        "search_institutions",
+        "get_bank_profile",
+        "get_credit_union_profile",
+        "get_asset_quality_detail",
+        "get_loan_mix",
+        "get_brokered_deposits",
+        "get_branch_data",
+        "get_county_deposit_share",
+        "get_county_demographics",
+        "get_hmda_lending",
+        "get_lender_rankings",
+        "get_recent_charters",
+        "get_ma_activity",
+        "get_industry_metrics"
+      ]
+    }
+  ]
+}

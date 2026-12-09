@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1.2.0",
+  "default_evaluators": {
+    "Relevance": {},
+    "Coherence": {}
+  },
+  "items": [
+    { "prompt": "Give me a health check on Regent Bank in Tulsa, Oklahoma", "expected_response": "Regent Bank", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" },
+    { "prompt": "Who holds the most deposits in Tulsa County, Oklahoma?", "expected_response": "Tulsa", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" },
+    { "prompt": "Give me a snapshot of Navy Federal Credit Union", "expected_response": "net worth", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" },
+    { "prompt": "Is Regent Bank's CRE concentration above the 300% guideline?", "expected_response": "300%", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" },
+    { "prompt": "What new banks were chartered in 2026?", "expected_response": "2026", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" },
+    { "prompt": "Give me a health check on my bank", "expected_response": "Which bank", "evaluators": { "PartialMatch": { "case_sensitive": false } }, "evaluators_mode": "extend" }
+  ]
+}
