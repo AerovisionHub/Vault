@@ -3,6 +3,58 @@
   functions = "functions"
   command = "npm install"
 
+# Repo internals are not website content. publish = "." serves the whole repo,
+# so 404 source code, build/QA scripts and the Copilot plugin source. These rules
+# come first because Netlify applies the first matching rule. Functions still run
+# at /.netlify/functions/* and /api/*; email/ images stay public for newsletters.
+[[redirects]]
+  from = "/functions/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/netlify/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/qa/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/scripts/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/copilot-plugin/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/README.md"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/package.json"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/package-lock.json"
+  to = "/not-found"
+  status = 404
+  force = true
+
 # SPA routing — send all paths to index.html
 [[redirects]]
   from = "/industry"
