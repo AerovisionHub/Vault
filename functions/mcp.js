@@ -3,7 +3,7 @@
 // Spec: https://modelcontextprotocol.io/
 
 const { experienceMatchesCompany } = require('../lib/linkedin-match.js');
-const VAULT_MCP_VERSION = '1.32.0';
+const VAULT_MCP_VERSION = '1.32.1';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
