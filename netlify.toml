@@ -32,6 +32,12 @@
   force = true
 
 [[redirects]]
+  from = "/lib/*"
+  to = "/not-found"
+  status = 404
+  force = true
+
+[[redirects]]
   from = "/copilot-plugin/*"
   to = "/not-found"
   status = 404

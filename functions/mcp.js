@@ -2,7 +2,8 @@
 // Implements MCP (Model Context Protocol) over HTTP using JSON-RPC 2.0
 // Spec: https://modelcontextprotocol.io/
 
-const VAULT_MCP_VERSION = '1.31.2';
+const { experienceMatchesCompany } = require('../lib/linkedin-match.js');
+const VAULT_MCP_VERSION = '1.32.0';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -416,6 +417,16 @@ const ERROR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // after 2027-03-16, when all of these entries would have expired anyway.
 const BD_OUTAGE_START_MS = Date.parse('2026-11-03T00:00:00Z');
 const BD_OUTAGE_END_MS = Date.parse('2026-12-16T01:30:00Z');
+// One-off refreshes for specific saved results known to be wrong. Entries for
+// these keys saved before the given time are treated as stale.
+//   leadership-4122 (1st Bank in Hominy): matched the "1st Trust Bank" page and
+//   an unrelated Kevin Lowe before the 1.32.0 matching rules.
+const FORCE_REFRESH_BEFORE = { 'leadership-4122': Date.parse('2026-12-16T15:00:00Z') };
+function forcedRefresh(key, raw) {
+  const t = FORCE_REFRESH_BEFORE[key];
+  return !!(t && raw && raw._cached_at && raw._cached_at < t);
+}
+
 function savedDuringBrightDataOutage(raw) {
   if (!raw || !raw._cached_at) return false;
   if (raw._cached_at < BD_OUTAGE_START_MS || raw._cached_at > BD_OUTAGE_END_MS) return false;
@@ -472,7 +483,7 @@ async function cacheGetLeadership(key) {
       await store.delete(key).catch(() => {});
       return null;
     }
-    if (savedDuringBrightDataOutage(raw)) {
+    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw)) {
       console.log('[vault-leadership-cache] STALE (saved during Bright Data outage):', key);
       return null;
     }
@@ -688,33 +699,7 @@ async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs) {
 // and requires at least one to appear in the experience string before a
 // match is trusted. Conservative on purpose: a missed real match (false
 // negative) is far less costly than confidently contacting the wrong person.
-function experienceMatchesCompany(experience, companyLinkedInUrl) {
-  if (!companyLinkedInUrl) return true; // nothing to verify against — allow through
-  const slug = companyLinkedInUrl.split('/company/')[1]?.split('/')[0] || '';
-  const stopWords = new Set(['the','bank','of','na','national','association','inc','corp','corporation','company','llc','group','financial','trust','and','co','bancorp','bankshares']);
-
-  // Two representations of the slug, since LinkedIn company slugs are
-  // inconsistent about hyphenation — some are "the-bank-of-oak-ridge" (real
-  // word boundaries), others are "sonatabank" (no hyphen at all, words run
-  // together). Splitting only on hyphens misses the second case entirely:
-  // "sonatabank" never matches "Sonata Bank" (with a space) in the experience
-  // field. Found via a real false-negative — Wendell Bontrager's actual
-  // experience said "Sonata Bank, +6 more" and was wrongly rejected because
-  // the un-hyphenated slug produced one token, "sonatabank", that doesn't
-  // literally appear in text that has a space in it.
-  const hyphenWords = slug.replace(/-/g, ' ').toLowerCase().split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-  const concatenatedSlug = slug.replace(/-/g, '').toLowerCase();
-
-  if (!hyphenWords.length && concatenatedSlug.length <= 3) return true; // nothing distinctive to check — allow through
-  if (!experience) return false; // Bright Data gave us nothing to verify with — conservative reject
-
-  const expLower = experience.toLowerCase();
-  const expNoSpaces = expLower.replace(/[\s,]+/g, ''); // strip spaces/commas so "Sonata Bank" -> "sonatabank"
-
-  const hyphenMatch = hyphenWords.some(w => expLower.includes(w));
-  const concatMatch = concatenatedSlug.length > 3 && expNoSpaces.includes(concatenatedSlug);
-  return hyphenMatch || concatMatch;
-}
+// experienceMatchesCompany: now in lib/linkedin-match.js (shared by all three functions).
 
 async function triggerLinkedinMatch(args) {
   const { company_linkedin_url, full_name, cert } = args || {};

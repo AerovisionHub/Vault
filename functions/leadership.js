@@ -17,6 +17,7 @@
 // miss is a paid Claude + web_search + Bright Data run. Failed lookups
 // (entries carrying an `error`) expire after 7 days so a transient failure
 // doesn't block a retry for a whole quarter. Cost-reduction pass, 2026-10-22.
+const { experienceMatchesCompany } = require('../lib/linkedin-match.js');
 const CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 min — guards against a crashed background run leaving a stale pending marker that blocks retries forever
 const BRIGHTDATA_SERP_ZONE = 'serp_api1vault_serp';
@@ -43,6 +44,16 @@ const ERROR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // after 2027-03-16, when all of these entries would have expired anyway.
 const BD_OUTAGE_START_MS = Date.parse('2026-11-03T00:00:00Z');
 const BD_OUTAGE_END_MS = Date.parse('2026-12-16T01:30:00Z');
+// One-off refreshes for specific saved results known to be wrong. Entries for
+// these keys saved before the given time are treated as stale.
+//   leadership-4122 (1st Bank in Hominy): matched the "1st Trust Bank" page and
+//   an unrelated Kevin Lowe before the 1.32.0 matching rules.
+const FORCE_REFRESH_BEFORE = { 'leadership-4122': Date.parse('2026-12-16T15:00:00Z') };
+function forcedRefresh(key, raw) {
+  const t = FORCE_REFRESH_BEFORE[key];
+  return !!(t && raw && raw._cached_at && raw._cached_at < t);
+}
+
 function savedDuringBrightDataOutage(raw) {
   if (!raw || !raw._cached_at) return false;
   if (raw._cached_at < BD_OUTAGE_START_MS || raw._cached_at > BD_OUTAGE_END_MS) return false;
@@ -105,7 +116,7 @@ async function cacheGet(key) {
       await store.delete(key).catch(() => {});
       return null;
     }
-    if (savedDuringBrightDataOutage(raw)) {
+    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw)) {
       console.log('[vault-leadership-cache] STALE (saved during Bright Data outage):', key);
       return null;
     }
@@ -260,26 +271,7 @@ async function findCompanyLinkedInUrl(bankName, city, state, debugSink, deadline
 // match is trusted. Conservative on purpose: a missed real match (false
 // negative) is far less costly than confidently contacting the wrong person.
 // Kept in sync with the identical function in functions/mcp.js.
-function experienceMatchesCompany(experience, companyLinkedInUrl) {
-  if (!companyLinkedInUrl) return true;
-  const slug = companyLinkedInUrl.split('/company/')[1]?.split('/')[0] || '';
-  const stopWords = new Set(['the','bank','of','na','national','association','inc','corp','corporation','company','llc','group','financial','trust','and','co','bancorp','bankshares']);
-  // Two representations of the slug — LinkedIn slugs are inconsistent about
-  // hyphenation ("the-bank-of-oak-ridge" vs "sonatabank" with no hyphen at
-  // all). Splitting only on hyphens misses the second case: "sonatabank"
-  // never matches "Sonata Bank" (with a space) in the experience field. Found
-  // via a real false-negative — Wendell Bontrager's real experience said
-  // "Sonata Bank, +6 more" and was wrongly rejected before this fix.
-  const hyphenWords = slug.replace(/-/g, ' ').toLowerCase().split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-  const concatenatedSlug = slug.replace(/-/g, '').toLowerCase();
-  if (!hyphenWords.length && concatenatedSlug.length <= 3) return true;
-  if (!experience) return false;
-  const expLower = experience.toLowerCase();
-  const expNoSpaces = expLower.replace(/[\s,]+/g, '');
-  const hyphenMatch = hyphenWords.some(w => expLower.includes(w));
-  const concatMatch = concatenatedSlug.length > 3 && expNoSpaces.includes(concatenatedSlug);
-  return hyphenMatch || concatMatch;
-}
+// experienceMatchesCompany: now in lib/linkedin-match.js (shared by all three functions).
 
 // DEAD CODE as of the leadership-background.js architectural change — same
 // situation as findCompanyLinkedInUrl above. Not called from anywhere in

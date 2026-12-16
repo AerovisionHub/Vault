@@ -31,6 +31,7 @@
 // miss is a paid Claude + web_search + Bright Data run. Failed lookups
 // (entries carrying an `error`) expire after 7 days so a transient failure
 // doesn't block a retry for a whole quarter. Cost-reduction pass, 2026-10-22.
+const { companyUrlMatchesBankName, experienceMatchesCompany, canonicalCompanyUrl } = require('../lib/linkedin-match.js');
 const CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 min — if a background run crashes without cleaning up, don't let a stale pending marker block retries forever
 const BRIGHTDATA_SERP_ZONE = 'serp_api1vault_serp';
@@ -93,20 +94,7 @@ async function cacheDelete(key) {
 // Same verification logic as leadership.js/mcp.js — kept in sync across all
 // three files. See either of those for the full "Tom Wayne" / "Sonata Bank"
 // false-positive/false-negative history behind this exact implementation.
-function experienceMatchesCompany(experience, companyLinkedInUrl) {
-  if (!companyLinkedInUrl) return true;
-  const slug = companyLinkedInUrl.split('/company/')[1]?.split('/')[0] || '';
-  const stopWords = new Set(['the', 'bank', 'of', 'na', 'national', 'association', 'inc', 'corp', 'corporation', 'company', 'llc', 'group', 'financial', 'trust', 'and', 'co', 'bancorp', 'bankshares']);
-  const hyphenWords = slug.replace(/-/g, ' ').toLowerCase().split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-  const concatenatedSlug = slug.replace(/-/g, '').toLowerCase();
-  if (!hyphenWords.length && concatenatedSlug.length <= 3) return true;
-  if (!experience) return false;
-  const expLower = experience.toLowerCase();
-  const expNoSpaces = expLower.replace(/[\s,]+/g, '');
-  const hyphenMatch = hyphenWords.some(w => expLower.includes(w));
-  const concatMatch = concatenatedSlug.length > 3 && expNoSpaces.includes(concatenatedSlug);
-  return hyphenMatch || concatMatch;
-}
+// experienceMatchesCompany: now in lib/linkedin-match.js (shared by all three functions).
 
 // Verifies a candidate company LinkedIn URL actually resembles the bank
 // being searched for, using the same distinctive-word-overlap technique as
@@ -120,34 +108,7 @@ function experienceMatchesCompany(experience, companyLinkedInUrl) {
 // person-verification step trusts this URL as ground truth, so a wrong
 // company URL silently corrupts everything built on top of it, not just
 // the company link itself.
-function companyUrlMatchesBankName(companyUrl, bankName, city) {
-  if (!companyUrl || !bankName) return false;
-  const slug = companyUrl.split('/company/')[1]?.split('/')[0] || '';
-  const stopWords = new Set(['the', 'bank', 'of', 'na', 'national', 'association', 'inc', 'corp', 'corporation', 'company', 'llc', 'group', 'financial', 'trust', 'and', 'co', 'bancorp', 'bankshares']);
-  const slugWords = slug.replace(/-/g, ' ').toLowerCase().split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-  const slugConcatenated = slug.replace(/-/g, '').toLowerCase();
-  const nameWords = bankName.toLowerCase().split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-  if (!nameWords.length) return true; // bank name is entirely generic/stopwords -- nothing distinctive to check against, allow through
-  if (!slugWords.length && slugConcatenated.length <= 3) return false; // slug itself has nothing distinctive either -- can't verify, reject rather than risk a coincidental match
-  const nameMatch = nameWords.some(w => slugWords.includes(w) || slugConcatenated.includes(w));
-  if (nameMatch) return true;
-  // Bank names commonly get abbreviated to initials in real LinkedIn slugs
-  // (confirmed live: "Security Bank" of Tulsa's real slug is "sbtulsa" --
-  // "SB" + city, not the spelled-out name at all). The bank-name-word check
-  // above would wrongly REJECT this true match, so also accept if the slug
-  // contains the city name -- abbreviated slugs consistently keep that even
-  // when the bank name itself is compressed to initials.
-  const cityWord = (city || '').toLowerCase().replace(/[^a-z]/g, '');
-  if (cityWord.length > 2 && slugConcatenated.includes(cityWord)) return true;
-  // Some slugs are pure initials (e.g. "fnbok" = First National Bank + OK) --
-  // build an acronym from the bank name's words (excluding only true filler
-  // words, keeping "national"/"bank"/etc since those commonly contribute
-  // real initials) and accept if the slug starts with it.
-  const fillers = new Set(['of', 'the', 'and']);
-  const initials = bankName.toLowerCase().split(/\s+/).filter(w => w.length && !fillers.has(w)).map(w => w[0]).join('');
-  if (initials.length >= 2 && slugConcatenated.startsWith(initials)) return true;
-  return false;
-}
+// companyUrlMatchesBankName: now in lib/linkedin-match.js (shared by all three functions).
 
 // Generous version — up to ~90s across both attempts (14s + 1.5s delay + 75s
 // retry ceiling), vs. the synchronous version's tight ~24s total budget. No
@@ -187,11 +148,11 @@ async function findCompanyLinkedInUrl(bankName, city, state) {
       // result isn't always the right one, and blindly trusting it is
       // exactly what let north-valley-bank through for "Bank of Hydro."
       const candidates = organic.filter(o => (o.link || '').includes('linkedin.com/company/'));
-      const verified = candidates.find(o => companyUrlMatchesBankName(o.link, bankName, city));
+      const verified = candidates.find(o => companyUrlMatchesBankName(o.link, bankName, city, state, `${o.title || ''} ${o.description || o.snippet || ''}`));
       if (candidates.length && !verified) {
         console.log('[leadership-background] REJECTED all', candidates.length, 'company URL candidate(s) for', bankName, ':', candidates.map(o => o.link).join(' | '));
       }
-      return { ok: true, url: verified ? verified.link : null };
+      return { ok: true, url: verified ? canonicalCompanyUrl(verified.link) : null };
     } catch (e) {
       clearTimeout(timer);
       return { ok: false, reason: e.name === 'AbortError' ? `timeout (>${timeoutMs}ms)` : e.message };
@@ -214,7 +175,7 @@ async function findCompanyLinkedInUrl(bankName, city, state) {
 // Same trigger + poll + download pattern as the synchronous version, just
 // with a much longer per-person deadline (3 min instead of racing whatever
 // was left of a ~24s shared budget).
-async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs) {
+async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs, bankName) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
   if (!apiKey || !fullName) return null;
   const parts = fullName.trim().split(/\s+/);
@@ -247,7 +208,7 @@ async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs) {
       if (!dlResp.ok) return null;
       const arr = await dlResp.json();
       const candidates = Array.isArray(arr) ? arr : [];
-      const match = candidates.find(c => c?.url && experienceMatchesCompany(c.experience, companyUrl));
+      const match = candidates.find(c => c?.url && experienceMatchesCompany(c.experience, companyUrl, bankName));
       if (!match && candidates.length) {
         console.log('[leadership-background] REJECTED all', candidates.length, 'candidate(s) for', fullName, ':', candidates.map(c => `${c?.name} (${c?.experience})`).join(' | '));
         return null;
@@ -287,7 +248,7 @@ const BRIGHTDATA_PROFILE_DATASET_ID = 'gd_l1viktl72bvl7bjuj0'; // Bright Data "L
 // missed real match (false negative — we just don't get a LinkedIn URL for
 // this person) costs far less than confidently handing Lee a wrong one for
 // outreach.
-async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadlineMs) {
+async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadlineMs, bankName) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
   if (!apiKey || !profileUrl) return { verified: false, reason: 'missing api key or url' };
 
@@ -325,7 +286,7 @@ async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadli
       const expText = Array.isArray(profile.experience)
         ? profile.experience.map(e => `${e.company || e.company_name || ''} ${e.title || e.position || ''}`).join(' | ')
         : (profile.experience || profile.current_company?.name || profile.position || '');
-      const textMatches = experienceMatchesCompany(expText, companyLinkedInUrl);
+      const textMatches = experienceMatchesCompany(expText, companyLinkedInUrl, bankName);
 
       // Spam/directory-listing heuristic — the exact signal that would have
       // caught the Eric Bohne false positive. Field name isn't fully
@@ -453,14 +414,14 @@ Max 4 people, one per role above. Only include people you are highly confident a
 // Either path succeeding returns a URL + honest source tag; both failing
 // returns null — same graceful degradation as always, just never an
 // unverified guess presented as usable data.
-async function resolvePersonLinkedIn(companyLinkedInUrl, fullName, claudeCandidateUrl, deadline) {
+async function resolvePersonLinkedIn(companyLinkedInUrl, fullName, claudeCandidateUrl, deadline, bankName) {
   if (companyLinkedInUrl) {
-    const verified = await lookupLinkedInProfile(companyLinkedInUrl, fullName, deadline);
+    const verified = await lookupLinkedInProfile(companyLinkedInUrl, fullName, deadline, bankName);
     if (verified) return { url: verified, source: 'brightdata_verified' };
   }
   if (claudeCandidateUrl) {
     const scrapeDeadline = Math.min(deadline, Date.now() + 90000);
-    const result = await verifyLinkedInProfileByUrl(claudeCandidateUrl, companyLinkedInUrl, scrapeDeadline);
+    const result = await verifyLinkedInProfileByUrl(claudeCandidateUrl, companyLinkedInUrl, scrapeDeadline, bankName);
     if (result.verified) return { url: claudeCandidateUrl, source: 'ai_search_scrape_verified' };
     console.log('[leadership-background] AI candidate for', fullName, 'failed scrape verification:', result.reason);
   }
@@ -512,7 +473,7 @@ exports.handler = async (event) => {
     // primary path actually failed.
     const deadline = Date.now() + 3 * 60 * 1000;
     const results = await Promise.allSettled(
-      priorityIdx.map(({ p, i }) => resolvePersonLinkedIn(companyLinkedInUrl, p.name, claudeCandidateUrls[i], deadline))
+      priorityIdx.map(({ p, i }) => resolvePersonLinkedIn(companyLinkedInUrl, p.name, claudeCandidateUrls[i], deadline, name))
     );
     priorityIdx.forEach(({ i }, j) => {
       const outcome = results[j].status === 'fulfilled' ? results[j].value : { url: null, source: null };
@@ -520,7 +481,7 @@ exports.handler = async (event) => {
       people[i].linkedin_source = outcome.source;
     });
 
-    await cacheSet(cacheKey, { people, company_linkedin_url: companyLinkedInUrl, _model: lastModelUsed });
+    await cacheSet(cacheKey, { people, company_linkedin_url: companyLinkedInUrl, _model: lastModelUsed, _bank_name: name, _city: city, _state: state, _match_rules: 'v2' });
     await cacheDelete(pendingKey);
     console.log('[leadership-background] DONE for', cert, 'in', Math.round((Date.now() - started) / 1000), 's —', people.length, 'people,',
       people.filter(p => p.linkedin_source === 'brightdata_verified').length, 'brightdata_verified,',
