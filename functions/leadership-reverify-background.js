@@ -14,8 +14,9 @@
 //     request), real work history checked against the bank name and page.
 //     Fails -> link blanked. Profile unreadable -> link kept, counted.
 //
-// Started by functions/deploy-succeeded.js, continues itself in batches until
-// done or the lookup cap is reached. Progress: /.netlify/functions/leadership-reverify-status
+// Started by functions/deploy-succeeded.js and every 10 minutes by
+// functions/leadership-reverify-schedule.js; each run checks jobs in flight,
+// processes finished ones, and starts new ones (up to 5 at once). Progress: /.netlify/functions/leadership-reverify-status
 // Safe to delete this file, deploy-succeeded.js and the status function once
 // the status shows done.
 
@@ -26,8 +27,10 @@ const STATE_KEY = 'reverify-sweep-v2-state';
 const PROFILE_DATASET_ID = 'gd_l1viktl72bvl7bjuj0'; // LinkedIn People Profiles, collect by URL
 const LOOKUP_CAP = Number(process.env.REVERIFY_LOOKUP_CAP || 2600); // Bright Data profile lookups, whole sweep
 const BATCH_SIZE = 40;
-const RUN_BUDGET_MS = 11 * 60 * 1000; // background functions get 15 min
-const LOCK_MS = 14 * 60 * 1000;
+const RUN_BUDGET_MS = 4 * 60 * 1000; // short runs; a scheduled trigger starts one every 10 min
+const LOCK_MS = 9 * 60 * 1000;
+const MAX_PARALLEL_JOBS = 5; // Bright Data profile jobs in flight at once
+const JOB_GIVE_UP_MS = 6 * 60 * 60 * 1000; // slower than this -> left for the second pass
 const VERIFIED_SOURCES = new Set(['brightdata_verified', 'ai_search_scrape_verified']);
 
 function vaultInternalToken() {
@@ -84,31 +87,27 @@ async function triggerProfiles(urls) {
   return snapshot_id;
 }
 
-// Waits for a Bright Data job until deadlineMs. Returns slug -> profile, or
-// null if the job is still running (the caller keeps the id and comes back).
-async function collectProfiles(snapshot_id, deadlineMs) {
+// One status check for a Bright Data job (no waiting). Returns
+// { status: 'ready', profiles } | { status: 'running' } | { status: 'failed' }.
+async function checkJob(snapshot_id) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
-  while (Date.now() < deadlineMs) {
-    await new Promise(r => setTimeout(r, 8000));
-    const p = await fetch(`https://api.brightdata.com/datasets/v3/progress/${snapshot_id}`, { headers: { Authorization: `Bearer ${apiKey}` } });
-    if (!p.ok) continue;
-    const prog = await p.json();
-    if (prog.status === 'failed') throw new Error('snapshot failed');
-    if (prog.status !== 'ready') continue;
-    const d = await fetch(`https://api.brightdata.com/datasets/v3/snapshot/${snapshot_id}?format=json`, { headers: { Authorization: `Bearer ${apiKey}` } });
-    if (!d.ok) throw new Error(`download HTTP ${d.status}`);
-    const arr = await d.json();
-    const bySlug = {};
-    for (const prof of (Array.isArray(arr) ? arr : [arr])) {
-      if (!prof || !prof.name) continue;
-      for (const u of [prof.input?.url, prof.input_url, prof.url, prof.linkedin_url]) {
-        const s = profileSlug(u);
-        if (s) bySlug[s] = prof;
-      }
+  const p = await fetch(`https://api.brightdata.com/datasets/v3/progress/${snapshot_id}`, { headers: { Authorization: `Bearer ${apiKey}` } });
+  if (!p.ok) return { status: 'running' };
+  const prog = await p.json();
+  if (prog.status === 'failed') return { status: 'failed' };
+  if (prog.status !== 'ready') return { status: 'running' };
+  const d = await fetch(`https://api.brightdata.com/datasets/v3/snapshot/${snapshot_id}?format=json`, { headers: { Authorization: `Bearer ${apiKey}` } });
+  if (!d.ok) return { status: 'running' };
+  const arr = await d.json();
+  const bySlug = {};
+  for (const prof of (Array.isArray(arr) ? arr : [arr])) {
+    if (!prof || !prof.name) continue;
+    for (const u of [prof.input?.url, prof.input_url, prof.url, prof.linkedin_url]) {
+      const sl = profileSlug(u);
+      if (sl) bySlug[sl] = prof;
     }
-    return bySlug;
   }
-  return null;
+  return { status: 'ready', profiles: bySlug };
 }
 
 function experienceText(profile) {
@@ -128,14 +127,6 @@ async function saveState(store, state) {
   await store.setJSON(STATE_KEY, state);
 }
 
-async function continueLater() {
-  const siteUrl = process.env.URL || 'https://vaultbot.ai';
-  await fetch(`${siteUrl}/.netlify/functions/leadership-reverify-background`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-vault-internal': vaultInternalToken() },
-    body: '{}',
-  }).catch(e => console.log('[reverify] could not continue:', e.message));
-}
 
 exports.handler = async (event) => {
   const hdrs = event.headers || {};
@@ -164,7 +155,7 @@ exports.handler = async (event) => {
   // Run 1 (before 1.33.1) blanked links using a check that mishandled "&"
   // and town names, and did not keep the old URL. Flag those banks for a
   // fresh lookup on their next visit instead of trusting that run's blanks.
-  if (!state.repaired_run1) {
+  if (state.repaired_run1 === undefined) {
     for (const cert of state.certs_links_blanked) {
       const key = `leadership-${cert}`;
       const raw = await store.get(key, { type: 'json' }).catch(() => null);
@@ -255,36 +246,33 @@ exports.handler = async (event) => {
     return refresh;
   };
 
-  const deadlineFor = () => Math.min(started + RUN_BUDGET_MS + 2 * 60 * 1000, Date.now() + 8 * 60 * 1000);
+  const timeLeft = () => Date.now() - started < RUN_BUDGET_MS;
 
-  while (Date.now() - started < RUN_BUDGET_MS) {
-    // 1. Finish a Bright Data job from an earlier batch before starting new ones.
-    if (state.pending_jobs.length) {
-      const job = state.pending_jobs[0];
-      let profiles = null;
-      try { profiles = await collectProfiles(job.snapshot_id, deadlineFor()); }
-      catch (e) { console.log('[reverify] pending job failed:', e.message); profiles = false; }
-      if (profiles === null && Date.now() - job.at < 60 * 60 * 1000) { await saveState(store, state); continue; }
-      state.pending_jobs.shift();
-      if (profiles) {
-        const { work, links } = await buildWork(job.keys);
-        await apply(work, links, profiles, true);
-      } else {
-        state.counts.batch_errors++; // left for the second pass
-      }
-      await saveState(store, state);
-      continue;
+  // 1. Check every job in flight once; process the finished ones.
+  for (const job of [...state.pending_jobs]) {
+    if (!timeLeft()) break;
+    let res;
+    try { res = await checkJob(job.snapshot_id); } catch (e) { res = { status: 'running' }; }
+    if (res.status === 'running' && Date.now() - job.at < JOB_GIVE_UP_MS) continue;
+    state.pending_jobs = state.pending_jobs.filter(j => j.snapshot_id !== job.snapshot_id);
+    if (res.status === 'ready') {
+      const { work, links } = await buildWork(job.keys);
+      await apply(work, links, res.profiles, true);
+      console.log('[reverify] job done', job.snapshot_id, 'banks', job.keys.length);
+    } else {
+      state.counts.batch_errors++; // its banks stay unchecked and get picked up by the second pass
+      console.log('[reverify] job given up', job.snapshot_id, res.status);
     }
+    await saveState(store, state);
+  }
 
-    // 2. Pass end: one second pass over anything not yet checked (batches
-    // that failed before 1.34.1 were skipped; checked entries are skipped).
+  // 2. Start new jobs up to the parallel limit.
+  while (timeLeft() && state.pending_jobs.length < MAX_PARALLEL_JOBS && state.lookups_used < state.cap) {
     if (state.idx >= state.keys.length) {
-      if (state.pass === 1) { state.pass = 2; state.idx = 0; await saveState(store, state); continue; }
+      // Second pass once every first-pass job is back (so their banks are marked).
+      if (state.pass === 1 && !state.pending_jobs.length) { state.pass = 2; state.idx = 0; await saveState(store, state); continue; }
       break;
     }
-    if (state.lookups_used >= state.cap) break;
-
-    // 3. Next batch.
     // ~40 saved banks per batch carry roughly 25-40 verified links.
     const batchKeys = state.keys.slice(state.idx, state.idx + BATCH_SIZE);
     state.idx += batchKeys.length;
@@ -298,20 +286,16 @@ exports.handler = async (event) => {
       continue;
     }
     const urls = [...new Set(toCheck.map(l => l.url))];
-    let snapshot_id;
-    try { snapshot_id = await triggerProfiles(urls); }
-    catch (e) { console.log('[reverify] trigger failed:', e.message); state.counts.batch_errors++; await saveState(store, state); continue; }
-    state.lookups_used += urls.length;
-    const jobKeys = [...new Set(toCheck.map(l => work[l.workIdx].key))];
-    let profiles = null;
-    try { profiles = await collectProfiles(snapshot_id, deadlineFor()); } catch (e) { profiles = false; }
-    if (profiles) {
-      await apply(work, links, profiles, true);
-    } else if (profiles === null) {
-      console.log('[reverify] job still running, will collect later:', snapshot_id);
-      state.pending_jobs.push({ snapshot_id, keys: jobKeys, at: Date.now() });
-    } else {
-      state.counts.batch_errors++;
+    try {
+      const snapshot_id = await triggerProfiles(urls);
+      state.lookups_used += urls.length;
+      state.pending_jobs.push({ snapshot_id, keys: [...new Set(toCheck.map(l => work[l.workIdx].key))], at: Date.now(), urls: urls.length });
+      console.log('[reverify] job started', snapshot_id, urls.length, 'profiles');
+    } catch (e) {
+      console.log('[reverify] trigger failed:', e.message);
+      state.idx -= batchKeys.length; // retry this batch on the next run
+      await saveState(store, state);
+      break;
     }
     await saveState(store, state);
   }
@@ -327,6 +311,5 @@ exports.handler = async (event) => {
     return { statusCode: 200, body: '' };
   }
   await saveState(store, state);
-  await continueLater();
-  return { statusCode: 200, body: '' };
+  return { statusCode: 200, body: '' }; // the 10-minute schedule starts the next run
 };
