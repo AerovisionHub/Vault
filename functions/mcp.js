@@ -3,7 +3,7 @@
 // Spec: https://modelcontextprotocol.io/
 
 const { experienceMatchesCompany } = require('../lib/linkedin-match.js');
-const VAULT_MCP_VERSION = '1.33.2';
+const VAULT_MCP_VERSION = '1.34.0';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -1734,7 +1734,7 @@ async function getMAActivity(args) {
 async function getLenderRankings(args) {
   const { state, city, loan_type = 'residential', asset_size = 'community', limit = 25 } = args || {};
   const max = Math.min(Number(limit) || 25, 100);
-  const cacheKey = `lender-rankings-${state || 'all'}-${city || 'all'}-${loan_type}-${asset_size}-${max}`;
+  const cacheKey = `lender-rankings-v2-${state || 'all'}-${city || 'all'}-${loan_type}-${asset_size}-${max}`;
   const cached = await cacheGet(cacheKey);
   if (cached) return { ...cached, _cache: { hit: true, age_hours: Math.round((Date.now() - cached._cached_at) / 3600000) } };
 
@@ -1752,28 +1752,23 @@ async function getLenderRankings(args) {
   const fields    = 'NAME,CERT,CITY,STALP,ASSET,WEBADDR';
   const finFields = 'CERT,RBC1AAJ,ROA,NCLNLSR,LNLSNET,ASSET,REPDTE';
 
-  // 100 rows instead of 200 — still plenty for ranking, ~40% faster FDIC response
-  const [instR, finR] = await Promise.all([
-    fetchFDIC(`${FDIC_BASE}/institutions?filters=${instFilters}&fields=${fields}&limit=100&sort_by=ASSET&sort_order=DESC`).catch(() => ({ data: [] })),
-    // Sorted by REPDTE (most recent quarter first), NOT by ASSET. The FDIC
-    // financials dataset is one row PER INSTITUTION PER QUARTER going back
-    // years — sorting by ASSET DESC with no date constraint (the original
-    // bug here) let a handful of institutions' entire multi-year quarterly
-    // history dominate the top 100 rows, starving out every other
-    // institution's join and silently collapsing results to a tiny fraction
-    // of the real count (confirmed live: Oklahoma community banks returned
-    // only 5 of 9+ known-active institutions). Sorting by REPDTE DESC + a
-    // larger limit + de-dup-to-most-recent-per-CERT below fixes this: since
-    // most banks share standard quarter-end report dates, the most recent
-    // REPDTE alone typically covers every matching institution's current
-    // financials.
-    fetchFDIC(`${FDIC_BASE}/financials?filters=${instFilters}&fields=${finFields}&limit=500&sort_by=REPDTE&sort_order=DESC`).catch(() => ({ data: [] })),
-  ]);
+  // Institutions first, then their financials by CERT. The financials dataset
+  // has no CITY field, so reusing the institution filters there (before
+  // 1.34.0) silently returned nothing for any city filter (Tulsa: 0 of 6).
+  const instR = await fetchFDIC(`${FDIC_BASE}/institutions?filters=${instFilters}&fields=${fields}&limit=100&sort_by=ASSET&sort_order=DESC`).catch(() => ({ data: [] }));
   const insts = (instR.data || []).map(d => d.data).filter(Boolean);
   if (!insts.length) {
-    const empty = { rankings: [], count: 0, _cache: { hit: false, stored_at: new Date().toISOString() } };
-    await cacheSet(cacheKey, empty).catch(() => {});
-    return empty;
+    // Not cached: an empty answer is often a transient FDIC problem.
+    return { rankings: [], count: 0, note: 'No active institutions matched these filters.', _cache: { hit: false } };
+  }
+  // Latest quarter per CERT, fetched for exactly these institutions (sorted
+  // REPDTE DESC; ~3 recent quarters per bank fit in the limit).
+  const certList = insts.map(i => i.CERT).filter(Boolean);
+  const finR = { data: [] };
+  for (let i = 0; i < certList.length; i += 50) {
+    const chunk = certList.slice(i, i + 50);
+    const r = await fetchFDIC(`${FDIC_BASE}/financials?filters=CERT%3A(${chunk.join('%20OR%20')})&fields=${finFields}&limit=${chunk.length * 3}&sort_by=REPDTE&sort_order=DESC`).catch(() => ({ data: [] }));
+    finR.data.push(...(r.data || []));
   }
 
   // De-dupe to each CERT's most recent quarter — first occurrence wins since
@@ -1818,7 +1813,7 @@ async function getLenderRankings(args) {
     count: rankings.length,
     _cache: { hit: false, stored_at: new Date().toISOString() },
   };
-  await cacheSet(cacheKey, result).catch(() => {});
+  if (rankings.length) await cacheSet(cacheKey, result).catch(() => {});
   return result;
 }
 
@@ -1828,7 +1823,7 @@ async function getAssetQualityDetail(args) {
   const max = Math.min(Math.max(Number(quarters) || 4, 1), 8);
 
   // Cache key includes quarters so different depth requests cache separately
-  const cacheKey = `asset-quality-${cert}-q${max}`;
+  const cacheKey = `asset-quality-v2-${cert}-q${max}`;
   const cached = await cacheGet(cacheKey);
   if (cached) return { ...cached, _cache: { hit: true, age_hours: Math.round((Date.now() - cached._cached_at) / 3600000) } };
 
@@ -1839,11 +1834,14 @@ async function getAssetQualityDetail(args) {
   //   NCLNLSR: Noncurrent loans % (precomputed by FDIC)
   //   LNATRES: Allowance for Loan & Lease Losses (loan loss reserves)
   //   ORE: Other Real Estate Owned (OREO)
-  //   NTLNLSQ: Net charge-offs to loans QTD
+  //   NTLNLSQR: Net charge-offs to loans QTD (%); NTLNLSQ is the $ amount
   //   LNLSGR: Gross loans (denominator)
   //   ASSET: Total assets
   //   ELNATR: Earnings, Loan Loss Allowance Provision
-  const finFields = 'REPDTE,LNLSGR,ASSET,ORE,LNATRES,NTLNLSQ,NCLNLSR,ELNATR';
+  // NTLNLSQ is the quarter-to-date net charge-off DOLLAR amount ($ thousands);
+  // NTLNLSQR is the ratio to loans (%). Before 1.34.0 the dollar field was
+  // reported as the percent (Regent Bank Q3 2026 showed "1042%" for 0.21%).
+  const finFields = 'REPDTE,LNLSGR,ASSET,ORE,LNATRES,NTLNLSQ,NTLNLSQR,NCLNLSR,ELNATR';
 
   let history;
   try {
@@ -1867,7 +1865,8 @@ async function getAssetQualityDetail(args) {
     const noncurrentPct = h.NCLNLSR != null ? Number(h.NCLNLSR) : null;
     // Derive noncurrent loans $ from FDIC's precomputed ratio
     const noncurrentLoans = (noncurrentPct != null && grossLoans > 0) ? Math.round(grossLoans * noncurrentPct / 100) : null;
-    const chargeoffPct = h.NTLNLSQ != null ? Number(h.NTLNLSQ) : null;
+    const chargeoffPct = h.NTLNLSQR != null ? Number(h.NTLNLSQR) : null;
+    const chargeoffThousands = h.NTLNLSQ != null ? Number(h.NTLNLSQ) : null;
 
     return {
       report_date: h.REPDTE,
@@ -1880,6 +1879,7 @@ async function getAssetQualityDetail(args) {
       // Ratios
       noncurrent_loans_percent: noncurrentPct,
       net_chargeoffs_to_loans_qtd_percent: chargeoffPct,
+      net_chargeoffs_qtd_thousands: chargeoffThousands,
       reserves_to_loans_percent: grossLoans > 0 ? Number((reserves / grossLoans * 100).toFixed(2)) : null,
       reserve_coverage_of_noncurrent_percent: (noncurrentLoans && noncurrentLoans > 0) ? Number((reserves / noncurrentLoans * 100).toFixed(1)) : null,
       oreo_to_assets_percent: totalAssets > 0 ? Number((oreo / totalAssets * 100).toFixed(3)) : null,
@@ -2306,7 +2306,7 @@ async function getBranchData(args) {
   const rangeEnd   = end_year != null ? Number(end_year) : null;
   const isRange = rangeStart != null || rangeEnd != null;
 
-  const cacheKey = `branch-data-${cert}-${state || 'all'}-y${singleYear ?? 'latest'}-r${rangeStart ?? ''}_${rangeEnd ?? ''}-l${max}`;
+  const cacheKey = `branch-data-v2-${cert}-${state || 'all'}-y${singleYear ?? 'latest'}-r${rangeStart ?? ''}_${rangeEnd ?? ''}-l${max}`;
   const cached = await cacheGet(cacheKey);
   if (cached) return { ...cached, _cache: { hit: true, age_hours: Math.round((Date.now() - cached._cached_at) / 3600000) } };
 
@@ -2350,7 +2350,7 @@ async function getBranchData(args) {
     established: usedFullFields ? (r.SIMS_ESTABLISHED_DATE || null) : null,
     acquired: usedFullFields ? (r.SIMS_ACQUIRED_DATE || null) : null,
   });
-  const buildBranches = (yearRows) => {
+  const buildBranches = (yearRows, noLimit) => {
     let list = yearRows;
     if (usedFullFields) {
       const seen = new Set();
@@ -2364,7 +2364,7 @@ async function getBranchData(args) {
     return list
       .map(toBranch)
       .sort((a, b) => (Number(b.is_main_office) - Number(a.is_main_office)) || (b.deposits_thousands - a.deposits_thousands))
-      .slice(0, max);
+      .slice(0, noLimit ? undefined : max);
   };
   const fieldNote = (branchList) => {
     if (!usedFullFields) return 'Reduced field set returned — address, zip, service type and establish date were unavailable for this query.';
@@ -2496,8 +2496,9 @@ async function getBranchData(args) {
     const yearsInRange = allYears.filter(y => y >= lo && y <= hi).sort((a, b) => a - b);
 
     const by_year = yearsInRange.map(y => {
-      const branches = buildBranches(rows.filter(r => Number(r.YEAR) === y));
-      return { year: y, branch_count: branches.length, total_deposits_thousands: branches.reduce((s, b) => s + b.deposits_thousands, 0), branches };
+      const all = buildBranches(rows.filter(r => Number(r.YEAR) === y), true);
+      const branches = all.slice(0, max);
+      return { year: y, branch_count: all.length, total_deposits_thousands: all.reduce((s, b) => s + b.deposits_thousands, 0), branches_shown: branches.length, branches };
     });
 
     const history = new Map();
@@ -2538,13 +2539,16 @@ async function getBranchData(args) {
   const targetYear = singleYear ?? latestYear;
   const yearRows = rows.filter(r => Number(r.YEAR) === targetYear);
   if (!yearRows.length) throw new Error(`No SOD branch data on file for CERT ${cert} in filing year ${targetYear}. Available filing years: ${allYears.join(', ')}.`);
-  const branches = buildBranches(yearRows);
+  const allBranches = buildBranches(yearRows, true);
+  const branches = allBranches.slice(0, max);
 
   const result = {
     cert,
     as_of_year: targetYear,
-    branch_count: branches.length,
-    total_branch_deposits_thousands: branches.reduce((sum, b) => sum + b.deposits_thousands, 0),
+    // Counts and totals cover every branch on file; `limit` only trims the list.
+    branch_count: allBranches.length,
+    total_branch_deposits_thousands: allBranches.reduce((sum, b) => sum + b.deposits_thousands, 0),
+    branches_shown: branches.length,
     state_filter: state ? state.toUpperCase() : null,
     branches,
     interpretation_notes: {
