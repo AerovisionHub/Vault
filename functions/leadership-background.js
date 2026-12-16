@@ -175,7 +175,7 @@ async function findCompanyLinkedInUrl(bankName, city, state) {
 // Same trigger + poll + download pattern as the synchronous version, just
 // with a much longer per-person deadline (3 min instead of racing whatever
 // was left of a ~24s shared budget).
-async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs, bankName) {
+async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs, bankName, place) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
   if (!apiKey || !fullName) return null;
   const parts = fullName.trim().split(/\s+/);
@@ -208,7 +208,7 @@ async function lookupLinkedInProfile(companyUrl, fullName, deadlineMs, bankName)
       if (!dlResp.ok) return null;
       const arr = await dlResp.json();
       const candidates = Array.isArray(arr) ? arr : [];
-      const match = candidates.find(c => c?.url && experienceMatchesCompany(c.experience, companyUrl, bankName));
+      const match = candidates.find(c => c?.url && experienceMatchesCompany(c.experience, companyUrl, bankName, { ...(place || {}), location: c.city || c.location || '' }));
       if (!match && candidates.length) {
         console.log('[leadership-background] REJECTED all', candidates.length, 'candidate(s) for', fullName, ':', candidates.map(c => `${c?.name} (${c?.experience})`).join(' | '));
         return null;
@@ -248,7 +248,7 @@ const BRIGHTDATA_PROFILE_DATASET_ID = 'gd_l1viktl72bvl7bjuj0'; // Bright Data "L
 // missed real match (false negative — we just don't get a LinkedIn URL for
 // this person) costs far less than confidently handing Lee a wrong one for
 // outreach.
-async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadlineMs, bankName) {
+async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadlineMs, bankName, place) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
   if (!apiKey || !profileUrl) return { verified: false, reason: 'missing api key or url' };
 
@@ -286,7 +286,7 @@ async function verifyLinkedInProfileByUrl(profileUrl, companyLinkedInUrl, deadli
       const expText = Array.isArray(profile.experience)
         ? profile.experience.map(e => `${e.company || e.company_name || ''} ${e.title || e.position || ''}`).join(' | ')
         : (profile.experience || profile.current_company?.name || profile.position || '');
-      const textMatches = experienceMatchesCompany(expText, companyLinkedInUrl, bankName);
+      const textMatches = experienceMatchesCompany(expText, companyLinkedInUrl, bankName, { ...(place || {}), location: profile.city || profile.location || '' });
 
       // Spam/directory-listing heuristic — the exact signal that would have
       // caught the Eric Bohne false positive. Field name isn't fully
@@ -414,14 +414,14 @@ Max 4 people, one per role above. Only include people you are highly confident a
 // Either path succeeding returns a URL + honest source tag; both failing
 // returns null — same graceful degradation as always, just never an
 // unverified guess presented as usable data.
-async function resolvePersonLinkedIn(companyLinkedInUrl, fullName, claudeCandidateUrl, deadline, bankName) {
+async function resolvePersonLinkedIn(companyLinkedInUrl, fullName, claudeCandidateUrl, deadline, bankName, place) {
   if (companyLinkedInUrl) {
-    const verified = await lookupLinkedInProfile(companyLinkedInUrl, fullName, deadline, bankName);
+    const verified = await lookupLinkedInProfile(companyLinkedInUrl, fullName, deadline, bankName, place);
     if (verified) return { url: verified, source: 'brightdata_verified' };
   }
   if (claudeCandidateUrl) {
     const scrapeDeadline = Math.min(deadline, Date.now() + 90000);
-    const result = await verifyLinkedInProfileByUrl(claudeCandidateUrl, companyLinkedInUrl, scrapeDeadline, bankName);
+    const result = await verifyLinkedInProfileByUrl(claudeCandidateUrl, companyLinkedInUrl, scrapeDeadline, bankName, place);
     if (result.verified) return { url: claudeCandidateUrl, source: 'ai_search_scrape_verified' };
     console.log('[leadership-background] AI candidate for', fullName, 'failed scrape verification:', result.reason);
   }
@@ -473,7 +473,7 @@ exports.handler = async (event) => {
     // primary path actually failed.
     const deadline = Date.now() + 3 * 60 * 1000;
     const results = await Promise.allSettled(
-      priorityIdx.map(({ p, i }) => resolvePersonLinkedIn(companyLinkedInUrl, p.name, claudeCandidateUrls[i], deadline, name))
+      priorityIdx.map(({ p, i }) => resolvePersonLinkedIn(companyLinkedInUrl, p.name, claudeCandidateUrls[i], deadline, name, { city, state }))
     );
     priorityIdx.forEach(({ i }, j) => {
       const outcome = results[j].status === 'fulfilled' ? results[j].value : { url: null, source: null };
