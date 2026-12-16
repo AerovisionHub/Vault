@@ -35,6 +35,15 @@ t('Oak Ridge accepts run-together thebankofoakridge', co(L('thebankofoakridge'),
 t('FNB&T Broken Arrow accepts fnbtba (acronym)', co(L('fnbtba'), 'First National Bank & Trust of Broken Arrow', 'Broken Arrow', 'OK', ''), true);
 t('FNB&T Broken Arrow rejects arrow-bank (one of two words)', co(L('arrow-bank'), 'First National Bank & Trust of Broken Arrow', 'Broken Arrow', 'OK', ''), false);
 
+t('Stockgrowers Ashland rejects the Wabaunsee County Stockgrowers page (live, 2026-12-16)', co(L('stockgrowers-state-bank'), 'The Stockgrowers State Bank of Ashland, Kansas', 'Ashland', 'KS', 'Stockgrowers State Bank | LinkedIn. Stockgrowers State Bank (SSB or Stockgrowers) has served Wabaunsee county and surrounding communities for over 110 years.'), false);
+t('Stockgrowers Ashland accepts same slug when result names Ashland', co(L('stockgrowers-state-bank'), 'The Stockgrowers State Bank of Ashland, Kansas', 'Ashland', 'KS', 'Stockgrowers State Bank | Ashland, Kansas'), true);
+t('Bank without town in name unaffected (Goppert)', co(L('goppert-state-service-bank'), 'Goppert State Service Bank', 'Garnett', 'KS', 'Goppert State Service Bank | LinkedIn'), true);
+t('Stockgrowers rejects town-only slug ashland-bank', co(L('ashland-bank'), 'The Stockgrowers State Bank of Ashland, Kansas', 'Ashland', 'KS', ''), false);
+t('Union State Bank of Everest accepts usbeverest', co(L('usbeverest'), 'The Union State Bank of Everest', 'Everest', 'KS', ''), true);
+t('Union State Bank of Everest rejects bare union-state-bank', co(L('union-state-bank'), 'The Union State Bank of Everest', 'Everest', 'KS', ''), false);
+t('Goppert accepts goppert-state-service-bank', co(L('goppert-state-service-bank'), 'Goppert State Service Bank', 'Garnett', 'KS', ''), true);
+t('Andover State Bank accepts andover-state-bank', co(L('andover-state-bank'), 'Andover State Bank', 'Andover', 'KS', ''), true);
+
 console.log('-- person work history names the bank --');
 t('Tom Wayne rejected (Meta employee)', ex('Meta, +4 more', L('the-bank-of-oak-ridge'), 'The Bank of Oak Ridge'), false);
 t('Kevin Reid accepted (Oak Ridge)', ex('Bank of Oak Ridge, +2 more', L('the-bank-of-oak-ridge'), 'The Bank of Oak Ridge'), true);
@@ -49,6 +58,9 @@ t('No company page: bank name still enforced', ex('First Trust Bank, +1 more', n
 t('No company page: real Hominy history accepted', ex('First National Bank in Hominy | President', null, '1st Bank in Hominy'), true);
 t('Vietnamese-localized experience with no company rejected', ex(', hon 7 to chuc khac', L('sonatabank'), 'Sonata Bank'), false);
 t('Empty experience rejected', ex('', L('avbbank'), 'AVB Bank'), false);
+
+t('Andover: CFO elsewhere rejected ("state" alone no longer counts)', ex('BancFirst, +2 more; Oklahoma State University', L('andover-state-bank'), 'Andover State Bank'), false);
+t('Andover: real employee accepted', ex('Andover State Bank, +1 more', L('andover-state-bank'), 'Andover State Bank'), true);
 
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASS');
 process.exit(fail ? 1 : 0);
