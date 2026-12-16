@@ -154,6 +154,20 @@ exports.handler = async (event) => {
       certs_links_blanked: [], certs_flagged_for_refresh: [], done: false,
     };
   }
+  // Run 1 (before 1.33.1) blanked links using a check that mishandled "&"
+  // and town names, and did not keep the old URL. Flag those banks for a
+  // fresh lookup on their next visit instead of trusting that run's blanks.
+  if (!state.repaired_run1) {
+    for (const cert of state.certs_links_blanked) {
+      const key = `leadership-${cert}`;
+      const raw = await store.get(key, { type: 'json' }).catch(() => null);
+      if (raw && !raw._stale) { raw._stale = 'reverify_run1_repair'; await store.setJSON(key, raw); }
+    }
+    state.repaired_run1 = state.certs_links_blanked.length;
+    state.counts.links_blanked_run1_refreshed = state.counts.links_blanked;
+    state.certs_links_blanked = [];
+    state.counts.links_blanked = 0;
+  }
   state.runs += 1;
   state.lock_until = Date.now() + LOCK_MS;
   await saveState(store, state);
@@ -214,11 +228,13 @@ exports.handler = async (event) => {
         state.counts.links_checked++;
         const exp = prof ? experienceText(prof) : '';
         if (!prof || !exp) { state.counts.links_unreadable++; continue; }
-        if (experienceMatchesCompany(exp, w.raw.company_linkedin_url, w.info.name)) {
+        if (experienceMatchesCompany(exp, w.raw.company_linkedin_url, w.info.name, { city: w.info.city, state: w.info.state, location: prof.city || prof.location || '' })) {
           state.counts.links_kept++;
         } else {
           const person = w.raw.people[l.personIdx];
           console.log('[reverify] blanking', w.cert, person.name, person.linkedin_url, '| history:', exp.slice(0, 160));
+          person.linkedin_url_before_reverify = person.linkedin_url;
+          person.linkedin_source_before_reverify = person.linkedin_source;
           person.linkedin_url = null;
           person.linkedin_source = null;
           state.counts.links_blanked++;

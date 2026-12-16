@@ -62,5 +62,14 @@ t('Empty experience rejected', ex('', L('avbbank'), 'AVB Bank'), false);
 t('Andover: CFO elsewhere rejected ("state" alone no longer counts)', ex('BancFirst, +2 more; Oklahoma State University', L('andover-state-bank'), 'Andover State Bank'), false);
 t('Andover: real employee accepted', ex('Andover State Bank, +1 more', L('andover-state-bank'), 'Andover State Bank'), true);
 
+t('F&M State Bank: "&" in history matches (sweep run 1 bug)', ex('Farmers & Merchants State Bank | CFO', null, 'Farmers & Merchants State Bank'), true);
+t('Liberty Trust & Savings Bank: history with "and" matches', ex('Liberty Trust and Savings Bank, +2 more', null, 'Liberty Trust & Savings Bank'), true);
+t('F&M State Bank: different F&M bank name still rejected', ex('Farmers & Merchants Bank of Long Beach', null, 'Farmers & Merchants State Bank'), false);
+
+t('Underwood: name without town + MN location accepted', ex('Farmers State Bank | CEO', null, 'Farmers State Bank of Underwood', {city:'Underwood', state:'MN', location:'Fergus Falls, Minnesota, United States'}), true);
+t('Underwood: name without town, wrong state rejected', ex('Farmers State Bank | CEO', null, 'Farmers State Bank of Underwood', {city:'Underwood', state:'MN', location:'Dallas, Texas'}), false);
+t('Pierz: F&M State Bank + MN accepted', ex('Farmers & Merchants State Bank, +2 more', null, 'Farmers and Merchants State Bank of Pierz', {city:'Pierz', state:'MN', location:'Pierz, MN'}), true);
+t('Underwood: no opts keeps strict behavior', ex('Farmers State Bank | CEO', null, 'Farmers State Bank of Underwood'), false);
+
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASS');
 process.exit(fail ? 1 : 0);
