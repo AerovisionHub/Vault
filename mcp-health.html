@@ -5,7 +5,7 @@
 .pass{color:#4ade80;} .fail{color:#f87171;}
 h3{color:#4db8ff;margin:14px 0 4px;}</style></head><body>
 <h1 style="color:#4db8ff">MCP Health Check — Live Test</h1>
-<p style="color:#9ca3af;font-size:11px;">Testing all 18 tools + protocol methods on the live endpoint</p>
+<p style="color:#9ca3af;font-size:11px;">Testing every tool + protocol methods on the live endpoint</p>
 <div id="out">Loading…</div>
 <script>
 const MCP = '/.netlify/functions/mcp';
@@ -28,19 +28,24 @@ async function run() {
 
   // 1. GET health
   document.getElementById('out').innerHTML += '<h3>Server health</h3>';
+  let serverToolCount = null;
   try {
     const r = await fetch(MCP);
     const d = await r.json();
+    serverToolCount = d.tools?.length || null;
     log(r.ok && d.name === 'vault-mcp', 'GET / health check', `Status ${r.status} · ${d.name||'?'} v${d.version||'?'} · ${d.tools?.length||0} tools`);
   } catch(e) { log(false, 'GET / failed', e.message); }
 
   // 2. tools/list
   const list = await rpc('tools/list');
-  log(list.data?.result?.tools?.length === 18, 'tools/list returns 18 tools', list.raw.slice(0,200));
+  const listed = list.data?.result?.tools?.length || 0;
+  log(listed > 0 && listed === serverToolCount, `tools/list returns ${listed} tools (server reports ${serverToolCount})`, list.raw.slice(0,200));
 
   // 3-10. Each tool
-  document.getElementById('out').innerHTML += '<h3>All 18 tools</h3>';
+  document.getElementById('out').innerHTML += `<h3>All ${listed} tools</h3>`;
   const tests = [
+    ['vault_guide', { goal: 'health check' }],
+    ['get_bank_leadership_bulk (cache only, no cost)', { certs: ['4160', '1869'] }],
     ['search_institutions', { query: 'Sutton Bank', limit: 1 }],
     ['search_institutions (credit unions)', { query: 'Navy Federal', limit: 1 }],
     ['get_credit_union_profile', { charter_number: '5536' }],
