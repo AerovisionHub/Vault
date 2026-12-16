@@ -24,7 +24,7 @@ const { companyUrlMatchesBankName, experienceMatchesCompany } = require('../lib/
 
 const STATE_KEY = 'reverify-sweep-v2-state';
 const PROFILE_DATASET_ID = 'gd_l1viktl72bvl7bjuj0'; // LinkedIn People Profiles, collect by URL
-const LOOKUP_CAP = Number(process.env.REVERIFY_LOOKUP_CAP || 2000); // Bright Data profile lookups, whole sweep
+const LOOKUP_CAP = Number(process.env.REVERIFY_LOOKUP_CAP || 2600); // Bright Data profile lookups, whole sweep
 const BATCH_SIZE = 40;
 const RUN_BUDGET_MS = 11 * 60 * 1000; // background functions get 15 min
 const LOCK_MS = 14 * 60 * 1000;
@@ -70,7 +70,7 @@ async function fdicNames(certs) {
 
 // One Bright Data request for many profile URLs. Returns slug -> profile
 // (only for profiles that came back with a name; errors are left out).
-async function fetchProfiles(urls, deadlineMs) {
+async function triggerProfiles(urls) {
   const apiKey = process.env.BRIGHTDATA_API_KEY;
   if (!apiKey) throw new Error('BRIGHTDATA_API_KEY missing');
   const trig = await fetch(`https://api.brightdata.com/datasets/v3/trigger?dataset_id=${PROFILE_DATASET_ID}&include_errors=true`, {
@@ -81,6 +81,13 @@ async function fetchProfiles(urls, deadlineMs) {
   if (!trig.ok) throw new Error(`trigger HTTP ${trig.status}`);
   const { snapshot_id } = await trig.json();
   if (!snapshot_id) throw new Error('no snapshot_id');
+  return snapshot_id;
+}
+
+// Waits for a Bright Data job until deadlineMs. Returns slug -> profile, or
+// null if the job is still running (the caller keeps the id and comes back).
+async function collectProfiles(snapshot_id, deadlineMs) {
+  const apiKey = process.env.BRIGHTDATA_API_KEY;
   while (Date.now() < deadlineMs) {
     await new Promise(r => setTimeout(r, 8000));
     const p = await fetch(`https://api.brightdata.com/datasets/v3/progress/${snapshot_id}`, { headers: { Authorization: `Bearer ${apiKey}` } });
@@ -101,7 +108,7 @@ async function fetchProfiles(urls, deadlineMs) {
     }
     return bySlug;
   }
-  throw new Error('timed out waiting for profiles');
+  return null;
 }
 
 function experienceText(profile) {
@@ -168,17 +175,18 @@ exports.handler = async (event) => {
     state.certs_links_blanked = [];
     state.counts.links_blanked = 0;
   }
+  state.cap = Math.max(state.cap || 0, LOOKUP_CAP);
+  state.pending_jobs = state.pending_jobs || [];
+  state.pass = state.pass || 1;
   state.runs += 1;
   state.lock_until = Date.now() + LOCK_MS;
   await saveState(store, state);
   console.log('[reverify] run', state.runs, 'starting at', state.idx, '/', state.keys.length, 'lookups used', state.lookups_used);
 
-  while (Date.now() - started < RUN_BUDGET_MS && state.idx < state.keys.length && state.lookups_used < state.cap) {
-    // Collect entries until the batch holds BATCH_SIZE links.
-    const work = []; // { key, raw, cert, info }
-    const links = []; // { workIdx, personIdx, url }
-    while (state.idx < state.keys.length && links.length < BATCH_SIZE) {
-      const key = state.keys[state.idx++];
+  // Reads saved entries for these keys and lists their verified links.
+  const buildWork = async (keys) => {
+    const work = []; const links = [];
+    for (const key of keys) {
       const raw = await store.get(key, { type: 'json' }).catch(() => null);
       if (!raw || raw.error || raw._stale) continue;
       if (raw._match_rules === 'v2' || raw._match_rules === 'v2-reverified') { state.counts.banks_skipped_new_rules++; continue; }
@@ -188,42 +196,33 @@ exports.handler = async (event) => {
       const wi = work.push({ key, raw, cert: key.replace('leadership-', '') }) - 1;
       for (const { p, i } of verified) links.push({ workIdx: wi, personIdx: i, url: p.linkedin_url });
     }
-    if (!work.length) continue;
-
+    if (!work.length) return { work, links };
     const names = await fdicNames([...new Set(work.map(w => w.cert))]);
     for (const w of work) w.info = names[w.cert] || (w.raw._bank_name ? { name: w.raw._bank_name, city: w.raw._city, state: w.raw._state } : null);
+    return { work, links };
+  };
 
-    // Company page check first; a failed page means the whole entry re-runs.
+  // Applies Bright Data results (or, with profiles === undefined, only the
+  // company-page check) and saves changed entries.
+  const apply = async (work, links, profiles, skipCompanyCheck) => {
     const refresh = new Set();
-    for (const [wi, w] of work.entries()) {
-      state.counts.banks_checked++;
-      if (!w.info) continue; // no FDIC record (closed/merged bank): leave as is
-      if (w.raw.company_linkedin_url && !companyUrlMatchesBankName(w.raw.company_linkedin_url, w.info.name, w.info.city, w.info.state, '')) {
-        refresh.add(wi);
-        w.raw._stale = 'company_page_failed_v2';
-        state.counts.company_pages_failed++;
-        state.certs_flagged_for_refresh.push(w.cert);
+    if (!skipCompanyCheck) {
+      for (const [wi, w] of work.entries()) {
+        state.counts.banks_checked++;
+        if (!w.info) continue;
+        if (w.raw.company_linkedin_url && !companyUrlMatchesBankName(w.raw.company_linkedin_url, w.info.name, w.info.city, w.info.state, '')) {
+          refresh.add(wi);
+          w.raw._stale = 'company_page_failed_v2';
+          state.counts.company_pages_failed++;
+          state.certs_flagged_for_refresh.push(w.cert);
+        }
       }
     }
-
-    const toCheck = links.filter(l => !refresh.has(l.workIdx) && work[l.workIdx].info);
-    let profiles = {};
-    if (toCheck.length) {
-      const deadline = Math.min(started + RUN_BUDGET_MS + 2 * 60 * 1000, Date.now() + 8 * 60 * 1000);
-      try {
-        profiles = await fetchProfiles([...new Set(toCheck.map(l => l.url))], deadline);
-      } catch (e) {
-        console.log('[reverify] batch failed:', e.message);
-        state.counts.batch_errors++;
-        profiles = null; // leave this batch's links untouched
-      }
-      state.lookups_used += new Set(toCheck.map(l => l.url)).size;
-    }
-
     const changed = new Set(refresh);
     if (profiles) {
-      for (const l of toCheck) {
+      for (const l of links) {
         const w = work[l.workIdx];
+        if (refresh.has(l.workIdx) || !w.info || w.raw._stale) continue;
         const prof = profiles[profileSlug(l.url)];
         state.counts.links_checked++;
         const exp = prof ? experienceText(prof) : '';
@@ -243,25 +242,86 @@ exports.handler = async (event) => {
         }
       }
       for (const [wi, w] of work.entries()) {
-        if (!w.info || refresh.has(wi)) continue;
+        if (!w.info || refresh.has(wi) || w.raw._stale) continue;
         w.raw._match_rules = 'v2-reverified';
         changed.add(wi);
       }
     }
-
     for (const wi of changed) {
       const w = work[wi];
       w.raw._reverified_at = Date.now(); // _cached_at untouched: no TTL extension
       await store.setJSON(w.key, w.raw);
     }
+    return refresh;
+  };
+
+  const deadlineFor = () => Math.min(started + RUN_BUDGET_MS + 2 * 60 * 1000, Date.now() + 8 * 60 * 1000);
+
+  while (Date.now() - started < RUN_BUDGET_MS) {
+    // 1. Finish a Bright Data job from an earlier batch before starting new ones.
+    if (state.pending_jobs.length) {
+      const job = state.pending_jobs[0];
+      let profiles = null;
+      try { profiles = await collectProfiles(job.snapshot_id, deadlineFor()); }
+      catch (e) { console.log('[reverify] pending job failed:', e.message); profiles = false; }
+      if (profiles === null && Date.now() - job.at < 60 * 60 * 1000) { await saveState(store, state); continue; }
+      state.pending_jobs.shift();
+      if (profiles) {
+        const { work, links } = await buildWork(job.keys);
+        await apply(work, links, profiles, true);
+      } else {
+        state.counts.batch_errors++; // left for the second pass
+      }
+      await saveState(store, state);
+      continue;
+    }
+
+    // 2. Pass end: one second pass over anything not yet checked (batches
+    // that failed before 1.34.1 were skipped; checked entries are skipped).
+    if (state.idx >= state.keys.length) {
+      if (state.pass === 1) { state.pass = 2; state.idx = 0; await saveState(store, state); continue; }
+      break;
+    }
+    if (state.lookups_used >= state.cap) break;
+
+    // 3. Next batch.
+    // ~40 saved banks per batch carry roughly 25-40 verified links.
+    const batchKeys = state.keys.slice(state.idx, state.idx + BATCH_SIZE);
+    state.idx += batchKeys.length;
+    const { work, links } = await buildWork(batchKeys);
+    if (!work.length) { await saveState(store, state); continue; }
+    const refresh = await apply(work, links, undefined, false);
+    const toCheck = links.filter(l => !refresh.has(l.workIdx) && work[l.workIdx].info);
+    if (!toCheck.length) {
+      for (const [wi, w] of work.entries()) if (w.info && !refresh.has(wi)) { w.raw._match_rules = 'v2-reverified'; w.raw._reverified_at = Date.now(); await store.setJSON(w.key, w.raw); }
+      await saveState(store, state);
+      continue;
+    }
+    const urls = [...new Set(toCheck.map(l => l.url))];
+    let snapshot_id;
+    try { snapshot_id = await triggerProfiles(urls); }
+    catch (e) { console.log('[reverify] trigger failed:', e.message); state.counts.batch_errors++; await saveState(store, state); continue; }
+    state.lookups_used += urls.length;
+    const jobKeys = [...new Set(toCheck.map(l => work[l.workIdx].key))];
+    let profiles = null;
+    try { profiles = await collectProfiles(snapshot_id, deadlineFor()); } catch (e) { profiles = false; }
+    if (profiles) {
+      await apply(work, links, profiles, true);
+    } else if (profiles === null) {
+      console.log('[reverify] job still running, will collect later:', snapshot_id);
+      state.pending_jobs.push({ snapshot_id, keys: jobKeys, at: Date.now() });
+    } else {
+      state.counts.batch_errors++;
+    }
     await saveState(store, state);
   }
 
   state.lock_until = 0;
-  if (state.idx >= state.keys.length || state.lookups_used >= state.cap) {
+  const passesDone = state.pass === 2 && state.idx >= state.keys.length;
+  if (!state.pending_jobs.length && (passesDone || state.lookups_used >= state.cap)) {
     state.done = true;
     state.finished_at = new Date().toISOString();
-    state.stopped_reason = state.idx >= state.keys.length ? 'all saved results checked' : `lookup cap (${state.cap}) reached`;
+    state.stopped_reason = passesDone ? 'all saved results checked (2 passes)' : `lookup cap (${state.cap}) reached`;
     await saveState(store, state);
     console.log('[reverify] DONE', JSON.stringify(state.counts));
     return { statusCode: 200, body: '' };

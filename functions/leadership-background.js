@@ -481,6 +481,16 @@ exports.handler = async (event) => {
       people[i].linkedin_source = outcome.source;
     });
 
+    // A bank flagged for a fresh lookup keeps its earlier names (without
+    // LinkedIn links) when the new search finds nobody, so a re-run never
+    // leaves the page emptier than before.
+    if (!people.length) {
+      const prev = await cacheGet(cacheKey).catch(() => null);
+      if (prev && prev._stale && Array.isArray(prev.people) && prev.people.length) {
+        people = prev.people.map(p => ({ name: p.name, title: p.title, role_category: p.role_category, source: p.source, linkedin_url: null, linkedin_source: null }));
+        console.log('[leadership-background] kept', people.length, 'earlier names for', cert, '(new search found none)');
+      }
+    }
     await cacheSet(cacheKey, { people, company_linkedin_url: companyLinkedInUrl, _model: lastModelUsed, _bank_name: name, _city: city, _state: state, _match_rules: 'v2' });
     await cacheDelete(pendingKey);
     console.log('[leadership-background] DONE for', cert, 'in', Math.round((Date.now() - started) / 1000), 's —', people.length, 'people,',
