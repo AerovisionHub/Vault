@@ -2,7 +2,7 @@
 // Implements MCP (Model Context Protocol) over HTTP using JSON-RPC 2.0
 // Spec: https://modelcontextprotocol.io/
 
-const VAULT_MCP_VERSION = '1.31.1';
+const VAULT_MCP_VERSION = '1.31.2';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -407,6 +407,22 @@ const LEADERSHIP_CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 //   3. (leadership.js only) crawler user-agents get cache reads, never a run.
 const LEADERSHIP_DAILY_CAP = parseInt(process.env.LEADERSHIP_DAILY_CAP || '50', 10);
 const ERROR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Bright Data outage (2026-11-03 -> 2026-12-16): the API key had expired, so every
+// leadership lookup saved in this window got no LinkedIn company page and no profile
+// matches, then sat in the 90-day cache. Treat those entries as stale so the next
+// visit re-runs enrichment (still gated by the daily cap). Entries in the window that
+// DO have LinkedIn data, and everything saved outside it, are untouched. Safe to remove
+// after 2027-03-16, when all of these entries would have expired anyway.
+const BD_OUTAGE_START_MS = Date.parse('2026-11-03T00:00:00Z');
+const BD_OUTAGE_END_MS = Date.parse('2026-12-16T01:30:00Z');
+function savedDuringBrightDataOutage(raw) {
+  if (!raw || !raw._cached_at) return false;
+  if (raw._cached_at < BD_OUTAGE_START_MS || raw._cached_at > BD_OUTAGE_END_MS) return false;
+  if (raw.company_linkedin_url) return false;
+  const people = Array.isArray(raw.people) ? raw.people : [];
+  return !people.some(p => p && p.linkedin_url);
+}
 function vaultInternalToken() {
   return require('crypto').createHash('sha256').update('vault-bg:' + (process.env.ANTHROPIC_API_KEY || '')).digest('hex');
 }
@@ -454,6 +470,10 @@ async function cacheGetLeadership(key) {
     if (!raw) return null;
     if (raw._cached_at && (Date.now() - raw._cached_at) > (raw.error ? ERROR_TTL_MS : LEADERSHIP_CACHE_TTL_MS)) {
       await store.delete(key).catch(() => {});
+      return null;
+    }
+    if (savedDuringBrightDataOutage(raw)) {
+      console.log('[vault-leadership-cache] STALE (saved during Bright Data outage):', key);
       return null;
     }
     return raw;
