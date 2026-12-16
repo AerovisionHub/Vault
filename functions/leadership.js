@@ -116,7 +116,7 @@ async function cacheGet(key) {
       await store.delete(key).catch(() => {});
       return null;
     }
-    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw)) {
+    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw) || raw._stale) {
       console.log('[vault-leadership-cache] STALE (saved during Bright Data outage):', key);
       return null;
     }

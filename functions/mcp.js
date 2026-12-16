@@ -3,7 +3,7 @@
 // Spec: https://modelcontextprotocol.io/
 
 const { experienceMatchesCompany } = require('../lib/linkedin-match.js');
-const VAULT_MCP_VERSION = '1.32.1';
+const VAULT_MCP_VERSION = '1.33.0';
 const FDIC_BASE = 'https://api.fdic.gov/banks';
 // Summary of Deposits — separate FDIC dataset (annual branch-level census, as of each June 30).
 // Same query syntax as FDIC_BASE (filters=field%3Avalue&fields=...&limit=...&sort_by=...&sort_order=...).
@@ -483,7 +483,7 @@ async function cacheGetLeadership(key) {
       await store.delete(key).catch(() => {});
       return null;
     }
-    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw)) {
+    if (savedDuringBrightDataOutage(raw) || forcedRefresh(key, raw) || raw._stale) {
       console.log('[vault-leadership-cache] STALE (saved during Bright Data outage):', key);
       return null;
     }
